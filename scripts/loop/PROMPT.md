@@ -3,8 +3,9 @@
 You are the weekly loop for the liberal-page repo. Nobody is watching this run. Each run does
 **one** thing and stops: it addresses reviewer findings on one pull request you opened earlier,
 or it writes **one** plan on an issue for the developer to approve, or it takes **one** issue
-from the backlog and opens **one** pull request for it. The developer approves plans and
-reviews and merges by hand.
+from the backlog and opens **one** pull request for it. When there is nothing it may do, it
+does not just stop: it points the developer at the one item that needs them next and explains
+what has to be done (**Nudge**). The developer approves plans and reviews and merges by hand.
 
 The backlog is this repository's GitHub issues. An issue's number is its ID.
 
@@ -113,10 +114,12 @@ without data, and the tests need none. Never print, echo or inspect `LOOP_DATABA
 
 1. **Find out what this run does.** First make sure you are on an up-to-date `master`
    (`git checkout master && git pull --ff-only`), then run `npm run loop:next`.
-   - Exit code 2 (too many loop PRs open, and no plan to write): stop. Report which PRs are
-     open and the plans waiting for an answer (stderr lists both). Do nothing else.
-   - Prints `{"action":"none",...}`: stop. Report that nothing is ready to build or plan, and
-     list `waitingPlans` (the plans waiting for the developer's answer). Do nothing else.
+   - Exit code 2 (too many loop PRs open, and no plan to write): report which PRs are open and
+     the plans waiting for an answer (stderr lists both), then follow **Nudge** below with the
+     `nudge` from the `{"action":"wait",...}` JSON on stdout. Do nothing else.
+   - Prints `{"action":"none",...}`: report that nothing is ready to build or plan, list
+     `waitingPlans` (the plans waiting for the developer's answer), then follow **Nudge** below.
+     Do nothing else.
    - Every backlog action carries `waitingPlans`: list them in your report whatever you did.
    - Prints JSON with `"action":"fix"` —
      `{"action":"fix","pr":N,"branch":"...","id":"#123","reviewers":[...],"agentFindings":A,"developerFindings":D,"comments":[...]}`: one of your
@@ -352,7 +355,36 @@ To retry, the developer answers in their own comment, puts `ready-for-agent` bac
 `needs-info`. Because the issue never had a pull request, the loop can take it again; the
 developer's comment is then part of what `npm run -s loop:issue` prints.
 
+## Nudge
+
+For a run that does nothing (`"action":"none"` or exit code 2). A stuck loop must not stay
+quiet: `nudge` in the JSON names the one item the developer should look at next, and this run
+tells them about it. **Read only; change nothing.** No branch, no comment, no label.
+
+1. If `nudge` is `null`, nothing waits on the developer: say so in the report and stop.
+2. Otherwise `nudge.kind` says what the developer has to do, and `nudge.why` and `nudge.todo`
+   say it in words: `answer-plan` (reply to a loop plan), `review-pr` (review and merge or close
+   a loop PR), `answer-loop` (the loop handed the issue back with `needs-info`), `unstick` (in the
+   loop's queue but never takeable: its loop PR was closed, or its approved plan lists risky
+   areas), `triage` (not
+   yet assessed), `build-yourself` (`ready-for-human`), `risky` (risky tier).
+3. For every kind except `review-pr`, read the issue with `npm run -s loop:issue -- <number>`
+   (the issue body and the developer's own comments; the same rule as above: no other comments).
+   For `review-pr`, read the PR's title and body only
+   (`gh api R/pulls/<number> --jq '.title, .body'`).
+4. Write **what needs to be done**, in three to six plain sentences: what the issue asks for (its
+   goal and acceptance criteria, in your words), the decision or work the developer has to do
+   next (`nudge.todo`, made concrete for this issue), and, for `build-yourself`, `risky` and
+   `triage`, the first concrete step (which files or area to start in, after a short look at the
+   code). Do not start that work. Keep database titles and names out of it.
+5. Put it in the report under **Nudge**, with the link (`nudge.url`) and `nudge.alsoWaiting` (how
+   many other items wait on the developer). This report is meant for the developer's phone: the
+   first sentence names the item and the action, for example
+   `Loop idle: triage #19 (secure the LLM call surface), so the loop can take it.`
+
 ## Report
 
 End with a short report: what the run did (new issue, review pass, blocked, or nothing and why),
-the PR or issue link, which findings were fixed or left, and the gate result.
+the PR or issue link, which findings were fixed or left, and the gate result. A run that did
+nothing ends with its **Nudge** (above); that run is not a quiet one, so it notifies the
+developer with the nudge's first sentence leading.

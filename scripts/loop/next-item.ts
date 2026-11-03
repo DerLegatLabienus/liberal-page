@@ -5,15 +5,19 @@
 //       (+ "plan":{url,body},"approval":{url,body} when it is built from an approved plan)
 //   {"action":"plan","id":"#123","number":123,"title":"…","openPrs":[…]}      write a plan
 //       (+ "revise":{"plan":{url,body},"feedback":[{url,body}…]} when the developer answered it)
-//   {"action":"none"}                                                         nothing to do
+//   {"action":"none","nudge":{…}|null}                                        nothing to do
 // Every backlog action also carries "waitingPlans":[{id,url}…], the plans awaiting an answer.
+// When the loop has nothing to do ("none", or exit 2), "nudge" names the one item the developer
+// should look at and what to do with it (nudge.ts); null when nothing waits on them.
 // The backlog is the repository's GitHub issues; `id` is the issue number as written in branch
 // names and PR titles. A PR opened before the move to issues carries a `LibPage-NNN` id instead.
 // Usage: npm run loop:next
-// Exit codes: 0 = printed an action (or "none"); 2 = too many loop PRs open and no plan to write;
-//             1 = gh failed.
+// Exit codes: 0 = printed an action (or "none"); 2 = too many loop PRs open and no plan to write
+//             (stdout still prints {"action":"wait","waitingPlans":[…],"nudge":{…}}); 1 = gh failed.
 import { execFileSync } from 'node:child_process'
-import { type RestIssueComment, toPlanComment } from './issue'
+import { declaresNoRiskyArea } from './guard.js'
+import { type RestIssueComment, planState, toPlanComment } from './issue'
+import { type NudgeIssue, selectNudge } from './nudge'
 import { type LoopPrData, selectFixTarget } from './review-pass'
 import {
   actionPayload,
@@ -36,6 +40,7 @@ const MAX_OPEN = Number(process.env.LOOP_MAX_OPEN ?? 3)
 interface LoopPr extends LoopPrData {
   mergedAt: string | null
   body: string
+  url: string
 }
 
 // Everything here uses GitHub's REST API through `gh api`. `gh pr list` and the other
@@ -44,6 +49,7 @@ interface LoopPr extends LoopPrData {
 interface RestPr {
   number: number
   title: string
+  html_url: string
   draft: boolean
   merged_at: string | null
   body: string | null
@@ -55,6 +61,7 @@ interface RestPr {
 interface RestIssue {
   number: number
   title: string
+  html_url: string
   labels: { name: string }[]
   user: { login: string } | null
   pull_request?: unknown
@@ -115,6 +122,7 @@ function listLoopPrs(state: 'open' | 'closed'): LoopPr[] {
       number: pr.number,
       title: pr.title,
       body: pr.body ?? '',
+      url: pr.html_url,
       headRefName: pr.head.ref,
       headRefOid: pr.head.sha,
       isDraft: pr.draft,
@@ -124,12 +132,13 @@ function listLoopPrs(state: 'open' | 'closed'): LoopPr[] {
     }))
 }
 
-// Open issues carrying the `ready-for-agent` label. The endpoint returns pull requests too, and
-// issues from any author; selectNextIssue filters both.
-function listCandidateIssues(): IssueData[] {
-  return restList<RestIssue>(`repos/${REPO}/issues?state=open&labels=ready-for-agent&per_page=100`).map((issue) => ({
+// Every open issue. The picker filters it down to the `ready-for-agent` ones; the nudge reads the
+// rest. The endpoint returns pull requests too, and issues from any author; both are filtered.
+function listOpenIssues(): NudgeIssue[] {
+  return restList<RestIssue>(`repos/${REPO}/issues?state=open&per_page=100`).map((issue) => ({
     number: issue.number,
     title: issue.title,
+    url: issue.html_url,
     labels: issue.labels.map((l) => l.name),
     authorLogin: issue.user?.login ?? '',
     isPullRequest: issue.pull_request !== undefined,
@@ -153,14 +162,19 @@ function main(): void {
   // covers a PR that only referred to the issue, so a part-done issue is not taken again
   // until the developer files a new one.
   const excluded = new Set<string>()
+  const inFlight = new Set<string>()
   for (const pr of [...open, ...listLoopPrs('closed')]) {
     for (const id of itemIdsOf({ branch: pr.headRefName, title: pr.title, body: pr.body })) excluded.add(id)
+  }
+  for (const pr of open) {
+    for (const id of itemIdsOf({ branch: pr.headRefName, title: pr.title, body: pr.body })) inFlight.add(id)
   }
 
   // Only the repository owner's issues are instructions; see selectNextIssue. Comments are
   // fetched only for the eligible issues that need a plan: plan approval is read from them.
   const owner = REPO.split('/')[0]
-  const issues = eligibleIssues(listCandidateIssues(), owner, excluded)
+  const openIssues = listOpenIssues()
+  const issues = eligibleIssues(openIssues, owner, excluded)
   for (const issue of issues) {
     if (needsPlan(issue.labels)) issue.comments = listIssueComments(issue.number)
   }
@@ -170,15 +184,49 @@ function main(): void {
   const next = selectNextAction(issues, owner, excluded, { canBuild: !atLimit })
   // Plans waiting for the developer's answer go in every report, so a quiet run says why.
   const waiting = waitingPlans(issues, owner)
+  // A quiet run still points the developer at one thing to do, so the loop does not sit stuck.
+  const nudge = () =>
+    selectNudge(
+      waiting,
+      open.map((pr) => ({ number: pr.number, title: pr.title, url: pr.url })),
+      openIssues,
+      owner,
+      stuckIssues(openIssues, issues, owner, inFlight),
+    )
   if (!next && atLimit) {
+    console.log(JSON.stringify({ action: 'wait', waitingPlans: waiting, nudge: nudge() }))
     const list = open.map((pr) => `#${pr.number} ${pr.title}`).join('; ')
     console.error(`${open.length} loop PRs are open (limit ${MAX_OPEN}) and no plan is due — nothing to do until one is merged or closed: ${list}`)
     console.error(`plans waiting for an answer: ${JSON.stringify(waiting)}`)
     process.exit(2)
   }
   // `openPrs` lets the agent check its change against work already in flight.
-  const payload = next ? actionPayload(next, open.map((pr) => pr.number)) : { action: 'none' }
+  const payload = next ? actionPayload(next, open.map((pr) => pr.number)) : { action: 'none', nudge: nudge() }
   console.log(JSON.stringify({ ...payload, waitingPlans: waiting }))
+}
+
+// The ready-for-agent issues the loop will never take, for the nudge: excluded by a loop PR that is
+// no longer open (an open one is nudged as a PR), or an approved plan that lists risky areas. Uses
+// the eligible issues' comments already fetched; never fetches more.
+function stuckIssues(
+  openIssues: NudgeIssue[],
+  eligible: IssueData[],
+  owner: string,
+  inFlight: Set<string>,
+): Set<number> {
+  const stuck = new Set<number>()
+  const eligibleNumbers = new Set(eligible.map((i) => i.number))
+  // Owner's ready-for-agent issues the picker would take but for a loop PR, and whose loop PRs are
+  // all closed or merged.
+  for (const issue of eligibleIssues(openIssues, owner, inFlight)) {
+    if (!eligibleNumbers.has(issue.number)) stuck.add(issue.number)
+  }
+  for (const issue of eligible) {
+    if (!issue.comments) continue
+    const state = planState(issue.comments, owner)
+    if (state.state === 'approved' && !declaresNoRiskyArea(state.plan.body)) stuck.add(issue.number)
+  }
+  return stuck
 }
 
 // Every comment on one issue, oldest first, with the fields plan approval needs (app stamp,

@@ -110,6 +110,12 @@ built.
   `needs-info`.
 - It never creates an issue, never adds `ready-for-agent`, and never edits an issue's body. These
   are instructions in its prompt; nothing in GitHub enforces them.
+- **When it has nothing to do it nudges the developer** (`scripts/loop/nudge.ts`): `loop:next`
+  names one item that waits on them, and the run's report and notification explain what needs
+  to be done with it. In order: a plan waiting for an answer, then the oldest open loop PR, then
+  the owner's issues by priority (within one priority: handed back with `needs-info`,
+  `ready-for-agent` but never takeable (loop PR closed, or approved plan with risky areas),
+  untriaged, `ready-for-human`, `risky`). The nudge only reads; it changes no label or issue.
 
 Design: `docs/superpowers/specs/2026-10-14-loop-plan-and-proof-design.md`. Built so far: plans
 and approval. Not built yet: proof blocks and review inside the run, risky work, wider scope and
