@@ -1,6 +1,7 @@
 import { useState, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useParliament } from '@/hooks/useParliament'
+import { useScrollToHash } from '@/hooks/useScrollToHash'
 import { api, type TrackScope } from '@/lib/api-client'
 import { useAuth } from '@/contexts/AuthContext'
 import Header from '@/components/layout/Header'
@@ -15,6 +16,7 @@ export default function HomePage() {
   const { i18n } = useTranslation()
   const isHebrew = i18n.language === 'he'
   const { user } = useAuth()
+  useScrollToHash()
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [scope, setScope] = useState<TrackScope>('group')
   const { bills, committees, mks, loading, error: parliamentError, lastSyncedAt, refresh } = useParliament(scope)
