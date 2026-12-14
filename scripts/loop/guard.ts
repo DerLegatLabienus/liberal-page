@@ -1,5 +1,5 @@
 // CLI for the unattended loop: check a branch against its plan and the rules for risky work.
-// Usage: npm run -s loop:guard -- [--base <ref>] [--plan <plan.md>]
+// Usage: npm run -s loop:guard -- [--base <ref>] [--plan <plan.md>] [--json]
 //
 // Compares the base (the merge base with origin/master or master, or --base) with HEAD. Both
 // trees are read from git objects; nothing is checked out and the working tree is never read.
@@ -13,7 +13,10 @@
 //   - HEAD's migrations applied to a fresh in-memory pglite database,
 //   - new migrations that drop, rename, change a type or delete data (destructiveStatements),
 //     and edits to a migration already on the base.
-// Prints one evidence block (`<!-- loop:guard -->`) on stdout.
+// The result is one GuardResult (see evidence.ts): the base, the scan, the plan, and per check a
+// list of typed findings (packagesAdded, crossAreaImports, layeringViolations, riskyAreas,
+// guardrailPaths, migrations, destructive), each with its status. It is printed on stdout as one
+// evidence block (`<!-- loop:guard -->`), or with `--json` as the object itself.
 //
 // WHERE IT RUNS. A branch can edit this file and the `loop:guard` script, so the guard must
 // not be taken from the branch it judges. The loop runs master's copy: for example
@@ -57,8 +60,9 @@
 //     out of a guarded folder shows its old path. A path holding a newline stops the run (2).
 //   - HEAD's package.json must be readable and valid JSON, or the run stops (2).
 //
-// Each rule is one entry in CHECKS (a function from the context to findings), so a new rule is
-// added there without touching the others.
+// Each rule is one entry in CHECKS (a function from the context to typed findings, the result
+// field it fills, and how a finding is printed), so a new rule is added there without touching
+// the others.
 //
 // Exit codes: 0 = pass; 1 = any finding is undeclared, unclear or a violation;
 //             2 = could not run (bad arguments, unreadable plan or package.json, git failed).
@@ -67,7 +71,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { formatEvidenceBlock, resolveBase, treeState, type Verdict } from './evidence.js'
+import {
+  formatEvidenceBlock, formatOutput, resolveBase, SCHEMA_VERSION, treeState, type EvidenceHeader, type Verdict,
+} from './evidence.js'
 
 // ---------------------------------------------------------------------------------------------
 // Import scan
@@ -806,6 +812,81 @@ export interface GuardContext {
 
 export type FindingStatus = 'ok' | 'undeclared' | 'unclear' | 'violation' | 'exception'
 
+/** A package added to package.json, or one added or changed to a source outside the registry. */
+export interface PackageItem {
+  name: string
+  version: string
+  list: DependencyList
+  source: 'registry' | 'outside-registry'
+  status: FindingStatus
+}
+/** A new import from one area into another. */
+export interface ImportItem {
+  from: string
+  to: string
+  edge: { from: string; to: string }
+  status: FindingStatus
+}
+/** A new import that breaks a layering rule. */
+export interface LayeringItem {
+  from: string
+  to: string
+  rule: string
+  status: FindingStatus
+}
+/** A risky area the change falls in, or a plan item that names no area. */
+export type RiskyItem =
+  | { area: RiskyArea; paths: string[]; status: FindingStatus }
+  | { unclearPlanItem: string; status: FindingStatus }
+/** A guardrail path, or a `loop:*` package.json script, the branch changed. */
+export interface GuardrailItem {
+  kind: 'path' | 'loop-script'
+  name: string
+  status: FindingStatus
+}
+/** One fact about HEAD's migrations: a journal tag or file that is never applied, or the run. */
+export type MigrationItem =
+  | { kind: 'journal-outside'; tag: string; status: FindingStatus }
+  | { kind: 'unjournaled'; file: string; status: FindingStatus }
+  | { kind: 'applied'; applied: number; total: number; status: FindingStatus }
+  | { kind: 'failed'; error: string; status: FindingStatus }
+/** A destructive statement in a new migration; `statement` is null for an edited migration. */
+export interface DestructiveItem {
+  file: string
+  statement: string | null
+  reason: string
+  status: FindingStatus
+}
+
+/** The result's findings, one list per check. */
+export interface GuardDetails {
+  packagesAdded: PackageItem[]
+  crossAreaImports: ImportItem[]
+  layeringViolations: LayeringItem[]
+  riskyAreas: RiskyItem[]
+  guardrailPaths: GuardrailItem[]
+  /** Empty when the migrations were not run (unit tests) and nothing else was found. */
+  migrations: MigrationItem[]
+  destructive: DestructiveItem[]
+}
+
+export interface Check<K extends keyof GuardDetails = keyof GuardDetails> {
+  name: string
+  /** The result field this check fills. */
+  key: K
+  /** The block's line for this check, followed by `: <count>` or `: none`. */
+  heading: string
+  /** Print the heading without a count (the findings are a result, not a list of things found). */
+  countless?: boolean
+  run: (ctx: GuardContext) => GuardDetails[K]
+  /** A finding as printed in the block, without its status. */
+  show: (item: GuardDetails[K][number]) => string
+}
+
+type AnyCheck = { [K in keyof GuardDetails]: Check<K> }[keyof GuardDetails]
+const check = <K extends keyof GuardDetails>(c: Check<K>): AnyCheck => c as unknown as AnyCheck
+
+/** A finding as the block prints it. */
 export interface Finding {
   check: string
   /** The finding as printed, without its status. */
@@ -813,133 +894,157 @@ export interface Finding {
   status: FindingStatus
 }
 
-export interface Check {
-  name: string
-  /** The block's line for this check, followed by `: <count>` or `: none`. */
-  heading: string
-  /** Print the heading without a count (the findings are a result, not a list of things found). */
-  countless?: boolean
-  run: (ctx: GuardContext) => Finding[]
-}
+const showEdge = (from: string, to: string) => `\`${from}\` → \`${to}\``
+const showPackage = (p: { name: string; version: string; list: string }) => `\`${p.name}@${p.version}\` (${p.list})`
 
-const showEdge = (e: Edge) => `\`${e.fromFile}\` → \`${e.toFile}\``
-const showPackage = (p: AddedPackage) => `\`${p.name}@${p.version}\` (${p.list})`
-
-export const CHECKS: readonly Check[] = [
-  {
+export const CHECKS: readonly AnyCheck[] = [
+  check({
     name: 'packages',
+    key: 'packagesAdded',
     heading: 'packages added',
     run: (ctx) => [
-      ...ctx.addedPackages.map((p): Finding => ({
-        check: 'packages', subject: showPackage(p), status: packageDeclared(p.name, ctx.plan) ? 'ok' : 'undeclared',
+      ...ctx.addedPackages.map((p): PackageItem => ({
+        ...p, source: 'registry', status: packageDeclared(p.name, ctx.plan) ? 'ok' : 'undeclared',
       })),
-      ...ctx.nonRegistry.map((p): Finding => ({
-        check: 'packages', subject: `${showPackage(p)} [installed from outside the npm registry]`, status: 'violation',
-      })),
+      ...ctx.nonRegistry.map((p): PackageItem => ({ ...p, source: 'outside-registry', status: 'violation' })),
     ],
-  },
-  {
+    show: (p) => p.source === 'registry' ? showPackage(p) : `${showPackage(p)} [installed from outside the npm registry]`,
+  }),
+  check({
     name: 'imports',
+    key: 'crossAreaImports',
     heading: 'new cross-area imports',
-    run: (ctx) => ctx.newEdges.map((e) => ({
-      check: 'imports',
-      subject: `${showEdge(e)} (${e.fromArea} → ${e.toArea})`,
+    run: (ctx) => ctx.newEdges.map((e): ImportItem => ({
+      from: e.fromFile,
+      to: e.toFile,
+      edge: { from: e.fromArea, to: e.toArea },
       status: edgeDeclaration(e, ctx.plan).declared ? 'ok' : 'undeclared',
     })),
-  },
-  {
+    show: (i) => `${showEdge(i.from, i.to)} (${i.edge.from} → ${i.edge.to})`,
+  }),
+  check({
     name: 'layering',
+    key: 'layeringViolations',
     heading: 'layering violations',
-    run: (ctx) => ctx.newEdges.flatMap((e) => {
+    run: (ctx) => ctx.newEdges.flatMap((e): LayeringItem[] => {
       const rule = layeringViolation(e)
       if (!rule) return []
       const status: FindingStatus = edgeDeclaration(e, ctx.plan).exception ? 'exception' : 'violation'
-      return [{ check: 'layering', subject: `${showEdge(e)} [${rule}]`, status }]
+      return [{ from: e.fromFile, to: e.toFile, rule, status }]
     }),
-  },
-  {
+    show: (l) => `${showEdge(l.from, l.to)} [${l.rule}]`,
+  }),
+  check({
     name: 'risky-areas',
+    key: 'riskyAreas',
     heading: 'risky areas touched',
     run: (ctx) => [
-      ...RISKY_AREAS.flatMap(({ area }): Finding[] => {
+      ...RISKY_AREAS.flatMap(({ area }): RiskyItem[] => {
         const paths = [...new Set([
           ...ctx.changedPaths.filter((p) => riskyAreasOf(p).includes(area)),
           ...ctx.extraRisky.filter((r) => r.area === area).map((r) => r.path),
         ])]
         if (paths.length === 0) return []
-        const shown = paths.slice(0, 3).map((p) => `\`${p}\``).join(', ') + (paths.length > 3 ? `, +${paths.length - 3} more` : '')
-        const status: FindingStatus = ctx.riskyDeclared.includes(area) ? 'ok' : 'undeclared'
-        return [{ check: 'risky-areas', subject: `${area} (${paths.length} path(s): ${shown})`, status }]
+        return [{ area, paths, status: ctx.riskyDeclared.includes(area) ? 'ok' : 'undeclared' }]
       }),
-      ...ctx.riskyUnclear.map((item): Finding => ({
-        check: 'risky-areas', subject: `plan item "${item}" is not an area name or none`, status: 'unclear',
-      })),
+      ...ctx.riskyUnclear.map((item): RiskyItem => ({ unclearPlanItem: item, status: 'unclear' })),
     ],
-  },
-  {
+    show: (r) => {
+      if ('unclearPlanItem' in r) return `plan item "${r.unclearPlanItem}" is not an area name or none`
+      const shown = r.paths.slice(0, 3).map((p) => `\`${p}\``).join(', ') + (r.paths.length > 3 ? `, +${r.paths.length - 3} more` : '')
+      return `${r.area} (${r.paths.length} path(s): ${shown})`
+    },
+  }),
+  check({
     name: 'guardrails',
+    key: 'guardrailPaths',
     heading: 'guardrail paths changed',
     run: (ctx) => [
-      ...ctx.changedPaths.filter(isGuardrailPath).map((p): Finding => ({ check: 'guardrails', subject: `\`${p}\``, status: 'violation' })),
-      ...ctx.loopScriptChanges.map((s): Finding => ({ check: 'guardrails', subject: `package.json scripts \`${s}\``, status: 'violation' })),
+      ...ctx.changedPaths.filter(isGuardrailPath).map((p): GuardrailItem => ({ kind: 'path', name: p, status: 'violation' })),
+      ...ctx.loopScriptChanges.map((s): GuardrailItem => ({ kind: 'loop-script', name: s, status: 'violation' })),
     ],
-  },
-  {
+    show: (g) => g.kind === 'path' ? `\`${g.name}\`` : `package.json scripts \`${g.name}\``,
+  }),
+  check({
     name: 'migrations-apply',
+    key: 'migrations',
     heading: 'migrations apply',
     countless: true,
     run: (ctx) => {
-      const found: Finding[] = [
-        ...ctx.journalOutside.map((t): Finding => ({
-          check: 'migrations-apply', subject: `journal tag \`${t}\` points outside ${MIGRATIONS_DIR}/`, status: 'violation',
-        })),
-        ...ctx.migrations.unjournaled.map((f): Finding => ({
-          check: 'migrations-apply', subject: `\`${f}\` is not in meta/_journal.json, so it is never applied`, status: 'violation',
-        })),
+      const found: MigrationItem[] = [
+        ...ctx.journalOutside.map((tag): MigrationItem => ({ kind: 'journal-outside', tag, status: 'violation' })),
+        ...ctx.migrations.unjournaled.map((file): MigrationItem => ({ kind: 'unjournaled', file, status: 'violation' })),
       ]
       const run = ctx.migrationRun
       if (run?.ok) {
         found.push({
-          check: 'migrations-apply',
-          subject: `${run.applied} of ${run.total} migration(s) applied to a fresh in-memory database`,
-          status: run.applied === run.total ? 'ok' : 'violation',
+          kind: 'applied', applied: run.applied, total: run.total, status: run.applied === run.total ? 'ok' : 'violation',
         })
       } else if (run) {
-        found.push({ check: 'migrations-apply', subject: `failed on a fresh in-memory database: ${run.error}`, status: 'violation' })
+        found.push({ kind: 'failed', error: run.error, status: 'violation' })
       }
       return found
     },
-  },
-  {
+    show: (m) => {
+      switch (m.kind) {
+        case 'journal-outside': return `journal tag \`${m.tag}\` points outside ${MIGRATIONS_DIR}/`
+        case 'unjournaled': return `\`${m.file}\` is not in meta/_journal.json, so it is never applied`
+        case 'applied': return `${m.applied} of ${m.total} migration(s) applied to a fresh in-memory database`
+        case 'failed': return `failed on a fresh in-memory database: ${m.error}`
+      }
+    },
+  }),
+  check({
     name: 'schema-adds',
+    key: 'destructive',
     heading: 'destructive migration statements',
     run: (ctx) => [
-      ...ctx.migrations.added.flatMap(({ file, sql }) => destructiveStatements(sql).map((d): Finding => ({
-        check: 'schema-adds',
-        subject: `\`${file}\`: \`${d.statement.replace(/`/g, "'")}\` [${d.reason}]`,
-        status: 'violation',
+      ...ctx.migrations.added.flatMap(({ file, sql }) => destructiveStatements(sql).map((d): DestructiveItem => ({
+        file, statement: d.statement, reason: d.reason, status: 'violation',
       }))),
-      ...ctx.migrations.edited.map((file): Finding => ({
-        check: 'schema-adds', subject: `\`${file}\` [a migration already on the base was edited]`, status: 'violation',
+      ...ctx.migrations.edited.map((file): DestructiveItem => ({
+        file, statement: null, reason: 'a migration already on the base was edited', status: 'violation',
       })),
     ],
-  },
+    show: (d) => d.statement === null
+      ? `\`${d.file}\` [${d.reason}]`
+      : `\`${d.file}\`: \`${d.statement.replace(/`/g, "'")}\` [${d.reason}]`,
+  }),
 ]
 
-export interface GuardResult {
+/** Every finding of the details, check by check, as the block prints them. */
+export function guardFindings(details: GuardDetails, checks: readonly AnyCheck[] = CHECKS): Finding[] {
+  return checks.flatMap((c) => (details[c.key] as Array<{ status: FindingStatus }>).map((item) => ({
+    check: c.name, subject: (c.show as (i: unknown) => string)(item), status: item.status,
+  })))
+}
+
+export interface GuardEvaluation {
   verdict: Verdict
+  details: GuardDetails
+  /** The same findings as printed; derived from `details`. */
   findings: Finding[]
 }
 
 const FAILING: readonly FindingStatus[] = ['undeclared', 'unclear', 'violation']
 
+function emptyDetails(): GuardDetails {
+  return {
+    packagesAdded: [], crossAreaImports: [], layeringViolations: [], riskyAreas: [], guardrailPaths: [],
+    migrations: [], destructive: [],
+  }
+}
+
 /** Runs every check; the guard fails when any finding is undeclared, unclear or a violation. */
-export function evaluate(ctx: GuardContext, checks: readonly Check[] = CHECKS): GuardResult {
-  const findings = checks.flatMap((c) => c.run(ctx))
-  return { verdict: findings.some((f) => FAILING.includes(f.status)) ? 'fail' : 'pass', findings }
+export function evaluate(ctx: GuardContext, checks: readonly AnyCheck[] = CHECKS): GuardEvaluation {
+  const details = emptyDetails()
+  for (const c of checks) (details as unknown as Record<string, unknown>)[c.key] = c.run(ctx)
+  const findings = guardFindings(details, checks)
+  return { verdict: findings.some((f) => FAILING.includes(f.status)) ? 'fail' : 'pass', details, findings }
 }
 
 export interface ScanStats {
+  /** Short SHA of the base commit. */
   base: string
   scanned: { base: number; head: number }
   edges: { base: number; head: number }
@@ -948,24 +1053,58 @@ export interface ScanStats {
   planRisky?: RiskyArea[]
 }
 
-/** The block's own lines: the scan, then one heading per check with its marked findings. */
-export function guardLines(result: GuardResult, stats: ScanStats, checks: readonly Check[] = CHECKS): string[] {
-  const plan = stats.planFile
-    ? `\`${stats.planFile}\`; risky areas named: ${stats.planRisky?.length ? stats.planRisky.join(', ') : 'none'}; ` +
-      `new dependencies: ${stats.planItems ? `${stats.planItems} item(s)` : 'none'}`
+export interface GuardResult extends EvidenceHeader<'guard'>, GuardDetails {
+  /** Short SHA of the base commit. */
+  base: string
+  /** Files read by the import scan, and imports from one area into another, on each side. */
+  scan: { filesScanned: { base: number; head: number }; crossAreaImports: { base: number; head: number } }
+  /** The plan given with --plan: null when none was given, so nothing is declared. */
+  plan: { file: string; riskyAreas: RiskyArea[]; newDependencyItems: number } | null
+}
+
+export function buildGuardResult(
+  evaluation: GuardEvaluation, stats: ScanStats, tree: { commit: string; dirty: boolean },
+): GuardResult {
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    command: 'guard',
+    verdict: evaluation.verdict,
+    commit: tree.commit,
+    dirty: tree.dirty,
+    base: stats.base,
+    scan: { filesScanned: stats.scanned, crossAreaImports: stats.edges },
+    plan: stats.planFile
+      ? { file: stats.planFile, riskyAreas: stats.planRisky ?? [], newDependencyItems: stats.planItems ?? 0 }
+      : null,
+    ...evaluation.details,
+  }
+}
+
+/** The block's own lines, rendered from the result alone: the scan, then one heading per check with its marked findings. */
+export function guardLines(result: GuardResult, checks: readonly AnyCheck[] = CHECKS): string[] {
+  const plan = result.plan
+    ? `\`${result.plan.file}\`; risky areas named: ${result.plan.riskyAreas.length ? result.plan.riskyAreas.join(', ') : 'none'}; ` +
+      `new dependencies: ${result.plan.newDependencyItems ? `${result.plan.newDependencyItems} item(s)` : 'none'}`
     : 'none given, nothing declared'
+  const { filesScanned, crossAreaImports } = result.scan
   const lines = [
-    `- base: \`${stats.base.slice(0, 7)}\`; files scanned: ${stats.scanned.base} on base, ${stats.scanned.head} on HEAD; ` +
-      `cross-area imports: ${stats.edges.base} on base, ${stats.edges.head} on HEAD`,
+    `- base: \`${result.base}\`; files scanned: ${filesScanned.base} on base, ${filesScanned.head} on HEAD; ` +
+      `cross-area imports: ${crossAreaImports.base} on base, ${crossAreaImports.head} on HEAD`,
     `- plan: ${plan}`,
   ]
-  for (const check of checks) {
-    const found = result.findings.filter((f) => f.check === check.name)
-    if (check.countless) lines.push(found.length === 0 ? `- ${check.heading}: not run` : `- ${check.heading}:`)
-    else lines.push(`- ${check.heading}: ${found.length === 0 ? 'none' : found.length}`)
+  const findings = guardFindings(result, checks)
+  for (const c of checks) {
+    const found = findings.filter((f) => f.check === c.name)
+    if (c.countless) lines.push(found.length === 0 ? `- ${c.heading}: not run` : `- ${c.heading}:`)
+    else lines.push(`- ${c.heading}: ${found.length === 0 ? 'none' : found.length}`)
     for (const f of found) lines.push(`  - ${f.subject}: ${f.status}`)
   }
   return lines
+}
+
+/** The Markdown block, rendered from the result alone. */
+export function guardMarkdown(result: GuardResult): string {
+  return formatEvidenceBlock(result, guardLines(result))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1074,27 +1213,34 @@ async function applyMigrations(files: ReadonlyMap<string, string>): Promise<Migr
   }
 }
 
-function parseArgs(argv: string[]): { base?: string; plan?: string } {
-  const args: { base?: string; plan?: string } = {}
+interface GuardArgs {
+  base?: string
+  plan?: string
+  json: boolean
+}
+
+export function parseArgs(argv: string[]): GuardArgs {
+  const args: GuardArgs = { json: false }
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i]
+    if (flag === '--json') { args.json = true; continue }
     if (flag !== '--base' && flag !== '--plan') throw new Error(`unknown argument: ${flag}`)
     const value = argv[++i]
-    if (!value) throw new Error(`${flag} needs a value`)
+    if (!value || value.startsWith('--')) throw new Error(`${flag} needs a value`)
     args[flag === '--base' ? 'base' : 'plan'] = value
   }
   return args
 }
 
 export async function main(argv = process.argv.slice(2)): Promise<number> {
-  let args: { base?: string; plan?: string }
+  let args: GuardArgs
   let planText = ''
   try {
     args = parseArgs(argv)
     if (args.plan) planText = readFileSync(args.plan, 'utf8')
   } catch (err) {
     console.error(`error: ${(err as Error).message}`)
-    console.error('usage: npm run -s loop:guard -- [--base <ref>] [--plan <plan.md>]')
+    console.error('usage: npm run -s loop:guard -- [--base <ref>] [--plan <plan.md>] [--json]')
     return 2
   }
   const plan = parsePlan(planText)
@@ -1131,16 +1277,16 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     journalOutside: journalTargets(journal).outside,
     migrationRun: await applyMigrations(headMigrations),
   }
-  const result = evaluate(ctx)
-  const lines = guardLines(result, {
-    base,
+  const evaluation = evaluate(ctx)
+  const result = buildGuardResult(evaluation, {
+    base: git(['rev-parse', '--short', base]).toString('utf8').trim(),
     scanned: { base: baseScan.scanned, head: headScan.scanned },
     edges: { base: baseScan.edges.length, head: headScan.edges.length },
     planFile: args.plan,
     planItems: plan.items.length,
     planRisky: risky.areas,
-  })
-  process.stdout.write(`${formatEvidenceBlock({ command: 'guard', verdict: result.verdict, ...treeState(), lines })}\n`)
+  }, treeState())
+  process.stdout.write(formatOutput(result, guardMarkdown(result), args.json))
   return result.verdict === 'pass' ? 0 : 1
 }
 

@@ -1,5 +1,5 @@
 // CLI for the unattended loop: show that the branch's tests mean something.
-// Usage: npm run -s loop:proof [-- --base <ref>] [-- --refactor]
+// Usage: npm run -s loop:proof [-- --base <ref>] [-- --refactor] [-- --json]
 //
 // Compares HEAD with its base (the merge base with origin/master or master; `--base` overrides).
 // - Docs-only branch (every changed path is *.md or under docs/): exempt, passes.
@@ -39,14 +39,19 @@
 // another test run, CI=1, so missing snapshots fail instead of being written, and --no-cache, so
 // vitest's results cache is not written into the live node_modules through the symlink.
 //
-// Prints one `<!-- loop:proof -->` evidence block.
+// The result is one ProofResult (see evidence.ts): the kind of branch, its base, per test file
+// what vitest reported on master's source and on the branch, refactor problems and suite runs,
+// and the reason for the verdict. It is printed as one `<!-- loop:proof -->` evidence block, or
+// with `--json` as the object itself.
 // Exit codes: 0 = proved or exempt; 1 = not proved, no tests, or the proof could not run.
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { changedPaths, formatEvidenceBlock, resolveBase, treeState } from './evidence.js'
+import {
+  changedPaths, formatEvidenceBlock, formatOutput, resolveBase, SCHEMA_VERSION, treeState, type EvidenceHeader,
+} from './evidence.js'
 
 // ---------------------------------------------------------------------------------------------
 // Pure logic
@@ -101,13 +106,16 @@ export function classifyBranch(input: ClassifyInput): { kind: ProofKind; testFil
 export interface Args {
   base?: string
   refactor: boolean
+  /** Print the result as JSON instead of the Markdown block. */
+  json: boolean
 }
 
 export function parseArgs(argv: string[]): Args {
-  const args: Args = { refactor: false }
+  const args: Args = { refactor: false, json: false }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--refactor') args.refactor = true
+    else if (a === '--json') args.json = true
     else if (a.startsWith('--base=')) args.base = a.slice('--base='.length)
     else if (a === '--base') {
       const v = argv[++i]
@@ -398,19 +406,35 @@ export function refactorVerdict(
   return { pass: true, reason: "proved: test logic unchanged; the suite is green on master's source and on the branch" }
 }
 
-export interface ProofReport {
-  kind: ProofKind
-  /** Short SHA of the base commit. */
-  base: string
-  files: { path: string; master?: FileResult; branch?: FileResult; note?: string }[]
-  problems?: string[]
-  suites?: { master: SuiteResult; branch: SuiteResult }
+export interface ProofFile {
+  path: string
+  /** vitest's result for the file on master's source; null when it was not run there. */
+  master: FileResult | null
+  /** vitest's result for the file on the branch; null when it was not run there. */
+  branch: FileResult | null
+  /** Set instead of runs for a refactor's unchanged test file. */
+  note: string | null
+}
+
+export interface ProofResult extends EvidenceHeader<'proof'> {
+  /** Short SHA of the base commit; null when the proof could not run far enough to find it. */
+  base: string | null
+  /** null when the proof could not run. */
+  kind: ProofKind | null
+  files: ProofFile[]
+  /** Refactor only: test changes a refactor may not make. */
+  problems: string[]
+  /** Refactor only: the full suite on master's source and on the branch. */
+  suites: { master: SuiteResult; branch: SuiteResult } | null
+  /** A side whose vitest run wrote no report, with the last lines of its stderr. */
+  noReport: { side: 'master' | 'branch'; stderr: string[] }[]
+  /** Why the verdict is what it is, e.g. `proved: 1 of 1 test files fail on master's source; ...`. */
   reason: string
 }
 
-/** The command's own lines of the evidence block. */
-export function proofLines(r: ProofReport): string[] {
-  const lines = [`- kind: ${r.kind}`, `- base: \`${r.base}\``]
+/** The command's own lines of the evidence block, rendered from the result alone. */
+export function proofLines(r: ProofResult): string[] {
+  const lines = r.kind === null ? [] : [`- kind: ${r.kind}`, `- base: \`${r.base}\``]
   for (const f of r.files) {
     const runs: string[] = []
     if (f.master) runs.push(`master: ${formatFileResult(f.master)}`)
@@ -418,10 +442,16 @@ export function proofLines(r: ProofReport): string[] {
     if (f.note) runs.push(f.note)
     lines.push(runs.length ? `- \`${f.path}\`: ${runs.join('; ')}` : `- \`${f.path}\``)
   }
-  for (const p of r.problems ?? []) lines.push(`- ${p}`)
+  for (const p of r.problems) lines.push(`- ${p}`)
   if (r.suites) lines.push(`- suite: master: ${formatSuite(r.suites.master)}; branch: ${formatSuite(r.suites.branch)}`)
   lines.push(`- verdict: ${r.reason}`)
+  for (const n of r.noReport) lines.push(`- ${n.side} run produced no report:`, ...n.stderr.map((l) => `  > ${l}`))
   return lines
+}
+
+/** The Markdown block, rendered from the result alone. */
+export function proofMarkdown(r: ProofResult): string {
+  return formatEvidenceBlock(r, proofLines(r))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -537,10 +567,17 @@ export function makeSignalHandler(
 }
 
 function lastLines(text: string, n = 5): string[] {
-  return text.trim().split('\n').slice(-n).map((l) => `  > ${clip(l, 160)}`)
+  return text.trim().split('\n').slice(-n).map((l) => clip(l, 160))
 }
 
-async function prove(repo: string, args: Args, scratch: Scratch): Promise<{ verdict: ProofVerdict; lines: string[] }> {
+/** The result's own fields: everything but the header. */
+export type ProofDetails = Omit<ProofResult, keyof EvidenceHeader>
+
+function noReport(runs: { side: 'master' | 'branch'; run: VitestRun }[]): ProofDetails['noReport'] {
+  return runs.filter(({ run }) => !run.json).map(({ side, run }) => ({ side, stderr: lastLines(run.stderr) }))
+}
+
+async function prove(repo: string, args: Args, scratch: Scratch): Promise<{ pass: boolean; details: ProofDetails }> {
   const base = resolveBase(args.base, repo)
   const baseShort = git(['rev-parse', '--short', base], repo)
   const paths = changedPaths(base, repo)
@@ -550,9 +587,9 @@ async function prove(repo: string, args: Args, scratch: Scratch): Promise<{ verd
   const branch = git(['rev-parse', '--abbrev-ref', 'HEAD'], repo)
   const { kind, testFiles } = classifyBranch({ paths, deleted, branch, refactor: args.refactor })
 
-  const finish = (report: Omit<ProofReport, 'kind' | 'base'>, pass: boolean, extra: string[] = []) => ({
-    verdict: { pass, reason: report.reason },
-    lines: [...proofLines({ kind, base: baseShort, ...report }), ...extra],
+  const finish = (report: Partial<ProofDetails> & { reason: string }, pass: boolean) => ({
+    pass,
+    details: { kind, base: baseShort, files: [], problems: [], suites: null, noReport: [], ...report },
   })
 
   if (kind === 'empty') return finish({ files: [], reason: 'not proved: the branch changes nothing since its base' }, false)
@@ -578,7 +615,7 @@ async function prove(repo: string, args: Args, scratch: Scratch): Promise<{ verd
     const flagged = new Set(logic.map((p) => p.slice(1, p.indexOf('`', 1))))
     const files = entries
       .filter((e) => e.headText !== null && e.baseText !== null && !flagged.has(e.path))
-      .map((e) => ({ path: e.path, note: 'test logic unchanged' }))
+      .map((e): ProofFile => ({ path: e.path, master: null, branch: null, note: 'test logic unchanged' }))
     if (problems.length > 0) {
       return finish({ files, problems, reason: refactorVerdict(problems, null, null).reason }, false)
     }
@@ -591,11 +628,8 @@ async function prove(repo: string, args: Args, scratch: Scratch): Promise<{ verd
       branch: summariseSuite(branchRun.json, branchRun.exitCode),
     }
     const v = refactorVerdict(problems, suites.master, suites.branch)
-    const extra = [
-      ...(masterRun.json ? [] : ['- master run produced no report:', ...lastLines(masterRun.stderr)]),
-      ...(branchRun.json ? [] : ['- branch run produced no report:', ...lastLines(branchRun.stderr)]),
-    ]
-    return finish({ files, suites, reason: v.reason }, v.pass, extra)
+    const missing = noReport([{ side: 'master', run: masterRun }, { side: 'branch', run: branchRun }])
+    return finish({ files, suites, noReport: missing, reason: v.reason }, v.pass)
   }
 
   // Fix or feature. The branch's committed tests/ files (test files and any support files they
@@ -608,12 +642,9 @@ async function prove(repo: string, args: Args, scratch: Scratch): Promise<{ verd
   const branchRes = summariseRun(branchRun.json, branchDir, testFiles)
   const newFiles = testFiles.filter((p) => showAt(base, p, repo) === null)
   const v = fixVerdict(testFiles, master, branchRes, { newFiles, branchExitCode: branchRun.exitCode })
-  const extra = [
-    ...(masterRun.json ? [] : ['- master run produced no report:', ...lastLines(masterRun.stderr)]),
-    ...(branchRun.json ? [] : ['- branch run produced no report:', ...lastLines(branchRun.stderr)]),
-  ]
-  const files = testFiles.map((p) => ({ path: p, master: master[p], branch: branchRes[p] }))
-  return finish({ files, reason: v.reason }, v.pass, extra)
+  const missing = noReport([{ side: 'master', run: masterRun }, { side: 'branch', run: branchRun }])
+  const files = testFiles.map((p): ProofFile => ({ path: p, master: master[p], branch: branchRes[p], note: null }))
+  return finish({ files, noReport: missing, reason: v.reason }, v.pass)
 }
 
 async function main(): Promise<number> {
@@ -622,7 +653,7 @@ async function main(): Promise<number> {
     args = parseArgs(process.argv.slice(2))
   } catch (e) {
     console.error(`error: ${(e as Error).message}`)
-    console.error('usage: loop:proof [--base <ref>] [--refactor]')
+    console.error('usage: loop:proof [--base <ref>] [--refactor] [--json]')
     return 1
   }
   const repo = fs.realpathSync(git(['rev-parse', '--show-toplevel'], process.cwd()))
@@ -632,21 +663,25 @@ async function main(): Promise<number> {
   process.once('SIGINT', onSignal)
   process.once('SIGTERM', onSignal)
 
-  let result: { verdict: ProofVerdict; lines: string[] }
+  let outcome: { pass: boolean; details: ProofDetails }
   try {
-    result = await prove(repo, args, scratch)
+    outcome = await prove(repo, args, scratch)
   } catch (e) {
-    result = {
-      verdict: { pass: false, reason: 'error' },
-      lines: [`- verdict: not proved: the proof could not run (${clip(String((e as Error).message ?? e), 200)})`],
+    outcome = {
+      pass: false,
+      details: {
+        kind: null, base: null, files: [], problems: [], suites: null, noReport: [],
+        reason: `not proved: the proof could not run (${clip(String((e as Error).message ?? e), 200)})`,
+      },
     }
   } finally {
     scratch.cleanup()
   }
-  process.stdout.write(`${formatEvidenceBlock({
-    command: 'proof', verdict: result.verdict.pass ? 'pass' : 'fail', ...state, lines: result.lines,
-  })}\n`)
-  return result.verdict.pass ? 0 : 1
+  const result: ProofResult = {
+    schemaVersion: SCHEMA_VERSION, command: 'proof', verdict: outcome.pass ? 'pass' : 'fail', ...state, ...outcome.details,
+  }
+  process.stdout.write(formatOutput(result, proofMarkdown(result), args.json))
+  return outcome.pass ? 0 : 1
 }
 
 // Run only as a script, so the tests can import the functions above without side effects.

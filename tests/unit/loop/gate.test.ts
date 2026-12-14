@@ -2,15 +2,19 @@ import { describe, it, expect } from 'vitest'
 import {
   GATE_CHECKS,
   TSC_NO_FILES_NOTE,
-  buildGateBlock,
+  buildGateResult,
   checkLine,
+  gateCheck,
+  gateMarkdown,
   failureTail,
   flattenLine,
   gateVerdict,
   main,
   tellingLine,
+  summarizeCheck,
   tscNote,
   type CheckResult,
+  type GateResult,
 } from '../../../scripts/loop/gate'
 import { findEvidenceBlock } from '../../../scripts/loop/evidence'
 
@@ -184,29 +188,29 @@ describe('checkLine and gateVerdict', () => {
   const fail: CheckResult = { name: 'lint', display: 'npm run lint', exitCode: 1, output: '✖ 1 problem (1 error, 0 warnings)' }
 
   it('formats a passing check', () => {
-    expect(checkLine(pass)).toBe('- test (`npm test`): pass — Tests 4 passed (4)')
+    expect(checkLine(gateCheck(pass))).toBe('- test (`npm test`): pass — Tests 4 passed (4)')
   })
 
   it('formats a failing check with its exit code', () => {
-    expect(checkLine(fail)).toBe('- lint (`npm run lint`): FAIL (exit 1) — ✖ 1 problem (1 error, 0 warnings)')
+    expect(checkLine(gateCheck(fail))).toBe('- lint (`npm run lint`): FAIL (exit 1) — ✖ 1 problem (1 error, 0 warnings)')
   })
 
   it('says a check timed out rather than "could not run"', () => {
-    expect(checkLine({
+    expect(checkLine(gateCheck({
       name: 'test', display: 'npm test', exitCode: null, output: '', error: 'spawnSync /bin/sh ETIMEDOUT',
       signal: 'SIGTERM', timedOut: true,
-    })).toBe('- test (`npm test`): FAIL — timed out after 20 min')
+    }))).toBe('- test (`npm test`): FAIL — timed out after 20 min')
   })
 
   it('appends a check\'s note to its telling line', () => {
-    expect(checkLine({ name: 'tsc', display: 'npx tsc --noEmit', exitCode: 0, output: '', note: TSC_NO_FILES_NOTE }))
+    expect(checkLine(gateCheck({ name: 'tsc', display: 'npx tsc --noEmit', exitCode: 0, output: '', note: TSC_NO_FILES_NOTE })))
       .toBe('- tsc (`npx tsc --noEmit`): pass — no errors (root tsconfig checks no files — #20)')
   })
 
   it('reports a check that could not start or was killed', () => {
-    expect(checkLine({ name: 'build', display: 'npm run build', exitCode: null, output: '', error: 'spawnSync npm ENOENT' }))
+    expect(checkLine(gateCheck({ name: 'build', display: 'npm run build', exitCode: null, output: '', error: 'spawnSync npm ENOENT' })))
       .toBe('- build (`npm run build`): FAIL — could not run: spawnSync npm ENOENT')
-    expect(checkLine({ name: 'build', display: 'npm run build', exitCode: null, output: 'x', signal: 'SIGTERM' }))
+    expect(checkLine(gateCheck({ name: 'build', display: 'npm run build', exitCode: null, output: 'x', signal: 'SIGTERM' })))
       .toBe('- build (`npm run build`): FAIL — killed by SIGTERM')
   })
 
@@ -218,16 +222,54 @@ describe('checkLine and gateVerdict', () => {
   })
 })
 
-describe('buildGateBlock', () => {
+describe('summarizeCheck', () => {
+  it('reads vitest\'s Tests and Errors summaries into counts', () => {
+    const out = [
+      ' Test Files  2 failed | 118 passed (120)',
+      '      Tests  3 failed | 1200 passed | 5 skipped (1208)',
+      '     Errors  2 errors',
+    ].join('\n')
+    expect(summarizeCheck('test', out, 1)).toEqual({
+      text: 'Tests 3 failed | 1200 passed | 5 skipped (1208); Errors 2 errors',
+      tests: { passed: 1200, failed: 3, skipped: 5, total: 1208 },
+      unhandledErrors: 2,
+    })
+  })
+
+  it('leaves the counts out when the output has no summary', () => {
+    expect(summarizeCheck('test', 'Error: Cannot find module vitest', 1)).toEqual({ text: 'Error: Cannot find module vitest' })
+  })
+
+  it('counts tsc errors, and says 0 on a clean run', () => {
+    expect(summarizeCheck('tsc', 'src/a.ts(1,1): error TS2322: x\nsrc/b.ts(1,1): error TS2304: y', 2).typeErrors).toBe(2)
+    expect(summarizeCheck('tsc', '', 0).typeErrors).toBe(0)
+    expect(summarizeCheck('tsc', 'error: tsconfig.json not found', 1).typeErrors).toBeUndefined()
+  })
+
+  it('reads eslint\'s errors and warnings, and says 0 on a clean run', () => {
+    expect(summarizeCheck('lint', '✖ 5 problems (3 errors, 2 warnings)', 1).lint).toEqual({ errors: 3, warnings: 2 })
+    expect(summarizeCheck('lint', '✖ 1 problem (1 error, 0 warnings)', 1).lint).toEqual({ errors: 1, warnings: 0 })
+    expect(summarizeCheck('lint', '', 0).lint).toEqual({ errors: 0, warnings: 0 })
+    expect(summarizeCheck('lint', 'Oops', 2).lint).toBeUndefined()
+  })
+
+  it('counts the build\'s tsc errors', () => {
+    expect(summarizeCheck('build', 'src/a.ts(1,1): error TS2322: x', 2).typeErrors).toBe(1)
+    expect(summarizeCheck('build', '✓ built in 1s', 0).typeErrors).toBeUndefined()
+  })
+})
+
+describe('buildGateResult and gateMarkdown', () => {
   const results: CheckResult[] = [
     { name: 'test', display: 'npm test', exitCode: 0, output: '      Tests  4 passed (4)\n' },
     { name: 'tsc', display: 'npx tsc --noEmit', exitCode: 0, output: '' },
     { name: 'lint', display: 'npm run lint', exitCode: 1, output: '\n\n✖ 1 problem (1 error, 0 warnings)\n\n' },
     { name: 'build', display: 'npm run build', exitCode: 0, output: '✓ built in 1s\n' },
   ]
+  const allPass = results.map((r) => ({ ...r, exitCode: 0, output: r.name === 'lint' ? '' : r.output }))
 
   it('is a gate evidence block with one line per check and no blank line', () => {
-    const text = buildGateBlock(results, { commit: 'abc1234', dirty: true })
+    const text = gateMarkdown(buildGateResult(results, { commit: 'abc1234', dirty: true }))
     expect(text.split('\n')).toEqual([
       '<!-- loop:gate -->',
       '**loop:gate: FAIL**',
@@ -239,9 +281,40 @@ describe('buildGateBlock', () => {
     ])
   })
 
+  it('holds the header, and per check its name, command, verdict and parsed summary', () => {
+    const r = buildGateResult(results, { commit: 'abc1234', dirty: false })
+    expect(r).toMatchObject({ schemaVersion: 1, command: 'gate', verdict: 'fail', commit: 'abc1234', dirty: false })
+    expect('base' in r).toBe(false)
+    expect(r.checks.map((c) => [c.name, c.cmd, c.verdict])).toEqual([
+      ['test', 'npm test', 'pass'], ['tsc', 'npx tsc --noEmit', 'pass'], ['lint', 'npm run lint', 'fail'], ['build', 'npm run build', 'pass'],
+    ])
+    expect(r.checks[0].summary.tests).toEqual({ passed: 4, failed: 0, skipped: 0, total: 4 })
+    expect(r.checks[2]).toMatchObject({ exitCode: 1, stopped: null, note: null, summary: { lint: { errors: 1, warnings: 0 } } })
+  })
+
+  it.each([
+    ['a pass', allPass, 'PASS'],
+    ['a fail', results, 'FAIL'],
+  ])('renders the same Markdown from the JSON as from the object, for %s', (_label, input, verdict) => {
+    const r = buildGateResult(input as CheckResult[], { commit: 'abc1234', dirty: false })
+    const fromJson = JSON.parse(JSON.stringify(r)) as GateResult
+    expect(fromJson).toEqual(r)
+    expect(gateMarkdown(fromJson)).toBe(gateMarkdown(r))
+    expect(gateMarkdown(r)).toContain(`**loop:gate: ${verdict}**`)
+    expect(fromJson.verdict).toBe(verdict.toLowerCase())
+    for (const c of fromJson.checks) {
+      expect(gateMarkdown(r)).toContain(`- ${c.name} (\`${c.cmd}\`): ${c.verdict === 'pass' ? 'pass' : 'FAIL'}`)
+    }
+  })
+
   it('can be found whole inside a larger text', () => {
-    const text = buildGateBlock(results, { commit: 'abc1234', dirty: false })
+    const text = gateMarkdown(buildGateResult(results, { commit: 'abc1234', dirty: false }))
     expect(findEvidenceBlock(`## Gate\n\n${text}\n\n## Next`, 'gate')).toBe(text)
+  })
+
+  it('keeps a stopped check\'s reason in the result', () => {
+    const r = buildGateResult([{ name: 'build', display: 'npm run build', exitCode: null, output: '', signal: 'SIGKILL' }], { commit: 'a', dirty: false })
+    expect(r.checks[0]).toMatchObject({ verdict: 'fail', exitCode: null, stopped: { reason: 'signal', detail: 'SIGKILL' } })
   })
 })
 
@@ -315,6 +388,40 @@ describe('main', () => {
     })
     expect(code).toBe(0)
     expect(out.join('')).toContain('no errors (root tsconfig checks no files — #20)')
+  })
+
+  it('prints only the result as JSON with --json, with the same exit code', () => {
+    const out: string[] = []
+    const err: string[] = []
+    const code = main({
+      run: (check) => check.name === 'lint'
+        ? { name: check.name, display: check.display, exitCode: 1, output: '✖ 2 problems (2 errors, 0 warnings)' }
+        : { name: check.name, display: check.display, exitCode: 0, output: '' },
+      tree: () => ({ commit: 'abc1234', dirty: true }),
+      readTsconfig: () => JSON.stringify({ files: [] }),
+      stderr: (s) => err.push(s),
+      stdout: (s) => out.push(s),
+    }, ['--json'])
+    expect(code).toBe(1)
+    expect(out).toHaveLength(1)
+    const parsed = JSON.parse(out[0]) as GateResult
+    expect(parsed).toMatchObject({ schemaVersion: 1, command: 'gate', verdict: 'fail', commit: 'abc1234', dirty: true })
+    expect(parsed.checks.find((c) => c.name === 'lint')?.summary.lint).toEqual({ errors: 2, warnings: 0 })
+    expect(parsed.checks.find((c) => c.name === 'tsc')?.note).toBe(TSC_NO_FILES_NOTE)
+    expect(err.join('\n')).toContain('lint failed')
+  })
+
+  it('returns 2 on an unknown argument, before running anything', () => {
+    const err: string[] = []
+    const code = main({
+      run: () => { throw new Error('should not run') },
+      tree: () => ({ commit: 'abc1234', dirty: false }),
+      readTsconfig: () => null,
+      stderr: (s) => err.push(s),
+      stdout: () => {},
+    }, ['--jsno'])
+    expect(code).toBe(2)
+    expect(err.join('\n')).toContain('unknown argument: --jsno')
   })
 
   it('returns 2 when git cannot give the tree state', () => {

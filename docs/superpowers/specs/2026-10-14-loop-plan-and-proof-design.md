@@ -297,8 +297,30 @@ The four reviewers that run on the PR afterwards, and the single review pass, do
 
 ## Proof by script
 
-Three commands. Each prints a fixed-format block that starts with a marker comment, so a later
-check can find it.
+Three commands. Each builds one typed result object and prints it in one of two forms, both
+rendered from that same object so they cannot disagree:
+
+- **By default, a fixed-format Markdown block** that starts with a marker comment
+  (`<!-- loop:gate -->` and so on) and a verdict line (`**loop:gate: PASS**`), so a later check
+  can find it.
+- **With `--json`, the object itself**, as one JSON document on stdout and nothing else. Exit
+  codes are the same in both forms.
+
+Every result starts with `schemaVersion` (1), `command`, `verdict`, `commit` and `dirty`;
+`loop:proof` and `loop:guard` add `base`. Each then adds its own typed details: the gate a
+`checks[]` list (`name`, `cmd`, `verdict`, `exitCode`, `stopped`, `note`, and a `summary` with
+the telling line and the counts read from the output: tests passed/failed/skipped/total,
+unhandled errors, type errors, lint errors/warnings); the proof `kind`, `files[]` (per file the
+`master` and `branch` result: state, vitest's status, passed/failed/skipped, error message),
+`problems`, `suites`, `noReport` and `reason`; the guard `scan`, `plan`, and one list per check
+(`packagesAdded`, `crossAreaImports` as `{ from, to, edge, status }`, `layeringViolations`,
+`riskyAreas`, `guardrailPaths`, `migrations`, `destructive`), each finding with its status.
+
+For a PR body, `formatPrEvidence` (`scripts/loop/evidence.ts`) writes the Markdown block, then
+the same object as JSON in a collapsed `<details>` section with a json fence;
+`findEvidenceResult` reads it back from a PR body (LF or CRLF) and returns null for any other
+`schemaVersion`, so a reader fails closed. `findEvidenceBlock` still returns the Markdown block
+alone. Using these in the loop's runs is #45.
 
 **`loop:gate`** runs the four gate commands itself and reports each one's result and telling
 line, with the commit it ran at.

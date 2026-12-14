@@ -1,19 +1,24 @@
 // CLI for the unattended loop: run the gate (the four checks every push needs) and print the
 // result as one evidence block, so a PR carries gate results produced by a script.
-// Usage: npm run -s loop:gate
+// Usage: npm run -s loop:gate [-- --json]
 //
 // All four checks run even when one fails: `npm test`, `npx tsc --noEmit`, `npm run lint`,
-// `npm run build`. stdout carries only the block (see evidence.ts); progress and the last lines
-// of each failing check go to stderr. Each check runs through `sh -c '<command> 2>&1'`, so its
+// `npm run build`. The result is one GateResult (see evidence.ts): per check its command, verdict,
+// exit code and a summary with the counts read from its output (tests passed/failed/skipped,
+// type errors, lint errors/warnings). stdout carries only that result: the Markdown block by
+// default, or the object as JSON with `--json`. Progress and the last lines of each failing
+// check go to stderr. Each check runs through `sh -c '<command> 2>&1'`, so its
 // stdout and stderr arrive as one stream in the order they were written.
 //
 // Exit codes: 0 = all four checks passed; 1 = at least one check failed;
-//             2 = the gate could not run (e.g. git could not report the commit).
+//             2 = the gate could not run (e.g. git could not report the commit, an unknown argument).
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { formatEvidenceBlock, treeState, type Verdict } from './evidence.js'
+import {
+  formatEvidenceBlock, formatOutput, SCHEMA_VERSION, treeState, type EvidenceHeader, type Verdict,
+} from './evidence.js'
 
 export type CheckName = 'test' | 'tsc' | 'lint' | 'build'
 
@@ -144,17 +149,111 @@ function pickTellingLine(name: CheckName, output: string, exitCode: number | nul
   }
 }
 
+/** What a check's output says, read for display only: never used to decide the verdict. */
+export interface GateSummary {
+  /** The telling line shown in the Markdown block (see tellingLine). */
+  text: string
+  /** vitest's `Tests` summary. */
+  tests?: { passed: number; failed: number; skipped: number; total: number }
+  /** vitest's `Errors` summary: unhandled errors outside any test. */
+  unhandledErrors?: number
+  /** `error TS` lines: tsc's errors, or the build's `tsc -b` errors. */
+  typeErrors?: number
+  /** eslint's problem count. */
+  lint?: { errors: number; warnings: number }
+}
+
+/** One check in the result. */
+export interface GateCheckEntry {
+  name: CheckName
+  /** The command as run. */
+  cmd: string
+  verdict: Verdict
+  /** The process exit status; null when it could not start or was killed. */
+  exitCode: number | null
+  /** Why the process did not end by itself; null when it did. */
+  stopped: { reason: 'timeout' | 'could-not-run' | 'signal'; detail: string } | null
+  /** Context shown after the telling line (e.g. TSC_NO_FILES_NOTE); null when there is none. */
+  note: string | null
+  summary: GateSummary
+}
+
+export interface GateResult extends EvidenceHeader<'gate'> {
+  checks: GateCheckEntry[]
+}
+
+function count(line: string, word: string): number {
+  const m = new RegExp(`(\\d+) ${word}\\b`).exec(line)
+  return m ? Number(m[1]) : 0
+}
+
+/** The counts in a check's output, next to its telling line. */
+export function summarizeCheck(name: CheckName, output: string, exitCode: number | null): GateSummary {
+  const summary: GateSummary = { text: tellingLine(name, output, exitCode) }
+  const lines = meaningfulLines(output)
+  const passed = exitCode === 0
+  const typeErrors = lines.filter((l) => TS_ERROR.test(l)).length
+  switch (name) {
+    case 'test': {
+      const tests = lines.filter((l) => /^Tests\s+/.test(l)).pop()
+      if (tests) {
+        const total = /\((\d+)\)\s*$/.exec(tests)
+        summary.tests = {
+          passed: count(tests, 'passed'),
+          failed: count(tests, 'failed'),
+          skipped: count(tests, 'skipped'),
+          total: total ? Number(total[1]) : count(tests, 'passed') + count(tests, 'failed') + count(tests, 'skipped'),
+        }
+      }
+      const errors = lines.filter((l) => /^Errors\s+\d+ errors?\b/.test(l)).pop()
+      if (errors) summary.unhandledErrors = Number(/\d+/.exec(errors)![0])
+      break
+    }
+    case 'tsc':
+      if (typeErrors > 0 || passed) summary.typeErrors = typeErrors
+      break
+    case 'lint': {
+      const problems = lines.find((l) => /^✖ \d+ problems?\b/.test(l))
+      if (problems) summary.lint = { errors: count(problems, 'errors?'), warnings: count(problems, 'warnings?') }
+      else if (passed) summary.lint = { errors: 0, warnings: 0 }
+      break
+    }
+    case 'build':
+      if (typeErrors > 0) summary.typeErrors = typeErrors
+      break
+  }
+  return summary
+}
+
+/** A finished check as it goes into the result. */
+export function gateCheck(result: CheckResult): GateCheckEntry {
+  const stopped: GateCheckEntry['stopped'] = result.timedOut
+    ? { reason: 'timeout', detail: `timed out after ${CHECK_TIMEOUT_MS / 60_000} min` }
+    : result.error
+      ? { reason: 'could-not-run', detail: result.error }
+      : result.signal ? { reason: 'signal', detail: result.signal } : null
+  return {
+    name: result.name,
+    cmd: result.display,
+    verdict: result.exitCode === 0 ? 'pass' : 'fail',
+    exitCode: result.exitCode,
+    stopped,
+    note: result.note ?? null,
+    summary: summarizeCheck(result.name, result.output, result.exitCode),
+  }
+}
+
 /** The check's line in the block, e.g. ``- lint (`npm run lint`): FAIL (exit 1) — ✖ 1 problem``. */
-export function checkLine(result: CheckResult): string {
-  const label = `- ${result.name} (\`${result.display}\`)`
-  if (result.timedOut) return `${label}: FAIL — timed out after ${CHECK_TIMEOUT_MS / 60_000} min`
-  if (result.error) return `${label}: FAIL — ${flattenLine(`could not run: ${result.error}`)}`
-  if (result.signal) return `${label}: FAIL — killed by ${result.signal}`
-  const status = result.exitCode === 0
+export function checkLine(check: GateCheckEntry): string {
+  const label = `- ${check.name} (\`${check.cmd}\`)`
+  if (check.stopped?.reason === 'timeout') return `${label}: FAIL — ${check.stopped.detail}`
+  if (check.stopped?.reason === 'could-not-run') return `${label}: FAIL — ${flattenLine(`could not run: ${check.stopped.detail}`)}`
+  if (check.stopped?.reason === 'signal') return `${label}: FAIL — killed by ${check.stopped.detail}`
+  const status = check.exitCode === 0
     ? 'pass'
-    : result.exitCode === null ? 'FAIL' : `FAIL (exit ${result.exitCode})`
-  const telling = tellingLine(result.name, result.output, result.exitCode)
-  return `${label}: ${status} — ${result.note ? `${telling} (${flattenLine(result.note)})` : telling}`
+    : check.exitCode === null ? 'FAIL' : `FAIL (exit ${check.exitCode})`
+  const telling = check.summary.text
+  return `${label}: ${status} — ${check.note ? `${telling} (${flattenLine(check.note)})` : telling}`
 }
 
 /** Pass only when there were checks and every one exited 0. */
@@ -162,14 +261,20 @@ export function gateVerdict(results: CheckResult[]): Verdict {
   return results.length > 0 && results.every((r) => r.exitCode === 0) ? 'pass' : 'fail'
 }
 
-export function buildGateBlock(results: CheckResult[], tree: { commit: string; dirty: boolean }): string {
-  return formatEvidenceBlock({
+export function buildGateResult(results: CheckResult[], tree: { commit: string; dirty: boolean }): GateResult {
+  return {
+    schemaVersion: SCHEMA_VERSION,
     command: 'gate',
     verdict: gateVerdict(results),
     commit: tree.commit,
     dirty: tree.dirty,
-    lines: results.map(checkLine),
-  })
+    checks: results.map(gateCheck),
+  }
+}
+
+/** The Markdown block, rendered from the result alone. */
+export function gateMarkdown(result: GateResult): string {
+  return formatEvidenceBlock(result, result.checks.map(checkLine))
 }
 
 /** The last `n` lines of a check's output, for stderr, without npm's own lines. */
@@ -229,6 +334,13 @@ function readRootTsconfig(): string | null {
   }
 }
 
+/** `--json` or nothing; anything else is an error. */
+export function parseGateArgs(argv: string[]): { json: boolean } {
+  const unknown = argv.find((a) => a !== '--json')
+  if (unknown !== undefined) throw new Error(`unknown argument: ${unknown}`)
+  return { json: argv.includes('--json') }
+}
+
 export interface GateDeps {
   run: (check: GateCheck) => CheckResult
   tree: () => { commit: string; dirty: boolean }
@@ -246,8 +358,16 @@ const defaultDeps: GateDeps = {
   stdout: (text) => { process.stdout.write(text) },
 }
 
-export function main(deps: GateDeps = defaultDeps): number {
+export function main(deps: GateDeps = defaultDeps, argv: string[] = []): number {
   const { run, tree, readTsconfig, stderr, stdout } = deps
+  let args: { json: boolean }
+  try {
+    args = parseGateArgs(argv)
+  } catch (e) {
+    stderr(`error: ${(e as Error).message}`)
+    stderr('usage: npm run -s loop:gate [-- --json]')
+    return 2
+  }
   // Taken before the checks run, so the block describes the tree the gate ran on.
   let state: { commit: string; dirty: boolean }
   try {
@@ -277,8 +397,9 @@ export function main(deps: GateDeps = defaultDeps): number {
     }
   }
 
-  stdout(`${buildGateBlock(results, state)}\n`)
-  return gateVerdict(results) === 'pass' ? 0 : 1
+  const result = buildGateResult(results, state)
+  stdout(formatOutput(result, gateMarkdown(result), args.json))
+  return result.verdict === 'pass' ? 0 : 1
 }
 
 // Run only as a script, so the tests can import the functions above without side effects.
@@ -286,7 +407,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   // Set the exit code and let the process end by itself: process.exit() could cut off output
   // still queued on a pipe.
   try {
-    process.exitCode = main()
+    process.exitCode = main(defaultDeps, process.argv.slice(2))
   } catch {
     console.error('error: loop:gate failed unexpectedly')
     process.exitCode = 2

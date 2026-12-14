@@ -17,12 +17,15 @@ import {
   parseArgs,
   parseRenames,
   proofLines,
+  proofMarkdown,
   refactorVerdict,
   summariseRun,
   summariseSuite,
   type FileResult,
+  type ProofResult,
   type VitestJson,
 } from '../../../scripts/loop/proof'
+import { findEvidenceBlock } from '../../../scripts/loop/evidence'
 
 describe('isTestFile', () => {
   it('matches test files under tests/ only', () => {
@@ -82,9 +85,14 @@ describe('classifyBranch', () => {
 
 describe('parseArgs', () => {
   it('reads --base and --refactor', () => {
-    expect(parseArgs([])).toEqual({ refactor: false })
-    expect(parseArgs(['--base', 'abc', '--refactor'])).toEqual({ base: 'abc', refactor: true })
-    expect(parseArgs(['--base=abc'])).toEqual({ base: 'abc', refactor: false })
+    expect(parseArgs([])).toEqual({ refactor: false, json: false })
+    expect(parseArgs(['--base', 'abc', '--refactor'])).toEqual({ base: 'abc', refactor: true, json: false })
+    expect(parseArgs(['--base=abc'])).toEqual({ base: 'abc', refactor: false, json: false })
+  })
+
+  it('reads --json', () => {
+    expect(parseArgs(['--json', '--base', 'abc'])).toEqual({ base: 'abc', refactor: false, json: true })
+    expect(() => parseArgs(['--base', '--json'])).toThrow(/--base needs a ref/)
   })
 
   it('refuses unknown or incomplete arguments', () => {
@@ -363,13 +371,21 @@ describe('summariseSuite and refactorVerdict', () => {
   })
 })
 
+/** A proof result with the header filled in and the details given. */
+function result(over: Partial<ProofResult>): ProofResult {
+  return {
+    schemaVersion: 1, command: 'proof', verdict: 'fail', commit: 'def5678', dirty: false,
+    kind: 'fix', base: 'abc1234', files: [], problems: [], suites: null, noReport: [], reason: 'r',
+    ...over,
+  }
+}
+
 describe('proofLines', () => {
   it('lists the kind, base, each test file with both runs, and the verdict', () => {
-    expect(proofLines({
-      kind: 'fix', base: 'abc1234',
-      files: [{ path: 'tests/a.test.ts', master: ran(2, 1), branch: ran(3) }],
+    expect(proofLines(result({
+      files: [{ path: 'tests/a.test.ts', master: ran(2, 1), branch: ran(3), note: null }],
       reason: 'proved: x',
-    })).toEqual([
+    }))).toEqual([
       '- kind: fix',
       '- base: `abc1234`',
       '- `tests/a.test.ts`: master: 1 failed, 2 passed; branch: 3 passed',
@@ -378,35 +394,78 @@ describe('proofLines', () => {
   })
 
   it('prints refactor problems and suite results', () => {
-    expect(proofLines({
-      kind: 'refactor', base: 'abc1234', files: [],
+    expect(proofLines(result({
+      kind: 'refactor',
       problems: ['`tests/a.test.ts`: test file deleted'],
       suites: { master: { state: 'ran', passed: 5, failed: 0, skipped: 0, failedFiles: 0, exitCode: 0 }, branch: { state: 'missing' } },
       reason: 'not proved: y',
-    })).toEqual([
+    }))).toEqual([
       '- kind: refactor',
       '- base: `abc1234`',
       '- `tests/a.test.ts`: test file deleted',
       '- suite: master: 5 passed; branch: not run',
       '- verdict: not proved: y',
     ])
-    expect(proofLines({
-      kind: 'refactor', base: 'abc', files: [], reason: 'r',
+    expect(proofLines(result({
+      kind: 'refactor', base: 'abc',
       suites: {
         master: { state: 'ran', passed: 5, failed: 0, skipped: 0, failedFiles: 0, exitCode: 1 },
         branch: { state: 'ran', passed: 4, failed: 1, skipped: 0, failedFiles: 1, exitCode: 1 },
       },
-    })).toContain('- suite: master: 5 passed (vitest exit 1); branch: 1 failed, 4 passed (1 file(s) failed) (vitest exit 1)')
+    }))).toContain('- suite: master: 5 passed (vitest exit 1); branch: 1 failed, 4 passed (1 file(s) failed) (vitest exit 1)')
   })
 
   it('prints a note for a file with no runs', () => {
-    expect(proofLines({ kind: 'refactor', base: 'abc', files: [{ path: 'tests/a.test.ts', note: 'test logic unchanged' }], reason: 'r' }))
+    expect(proofLines(result({ kind: 'refactor', base: 'abc', files: [{ path: 'tests/a.test.ts', master: null, branch: null, note: 'test logic unchanged' }] })))
       .toContain('- `tests/a.test.ts`: test logic unchanged')
   })
 
   it('prints no file lines when there are none', () => {
-    expect(proofLines({ kind: 'no-tests', base: 'abc', files: [], reason: 'no tests: z' }))
+    expect(proofLines(result({ kind: 'no-tests', base: 'abc', reason: 'no tests: z' })))
       .toEqual(['- kind: no-tests', '- base: `abc`', '- verdict: no tests: z'])
+  })
+
+  it('prints a run that wrote no report after the verdict, with its last stderr lines', () => {
+    expect(proofLines(result({ reason: 'not proved: q', noReport: [{ side: 'branch', stderr: ['boom', 'at x'] }] })).slice(-3))
+      .toEqual(['- branch run produced no report:', '  > boom', '  > at x'])
+  })
+
+  it('prints only the verdict when the proof could not run', () => {
+    expect(proofLines(result({ kind: null, base: null, reason: 'not proved: the proof could not run (no base)' })))
+      .toEqual(['- verdict: not proved: the proof could not run (no base)'])
+  })
+})
+
+describe('proofMarkdown and the JSON result agree', () => {
+  const proved = result({
+    verdict: 'pass',
+    files: [{ path: 'tests/a.test.ts', master: { state: 'load-error', message: 'Cannot find module' }, branch: ran(3), note: null }],
+    reason: "proved: 1 of 1 test files fail on master's source; all pass on the branch",
+  })
+  const notProved = result({
+    files: [{ path: 'tests/b.test.ts', master: ran(2), branch: ran(2), note: null }],
+    noReport: [{ side: 'master', stderr: ['`weird` output'] }],
+    reason: "not proved: every test passes on master's source too, so the tests do not show the change",
+  })
+
+  it.each([
+    ['a pass', proved, 'PASS'],
+    ['a fail', notProved, 'FAIL'],
+  ])('renders the same Markdown from the JSON as from the object, for %s', (_label, r, verdict) => {
+    const fromJson = JSON.parse(JSON.stringify(r)) as ProofResult
+    expect(fromJson).toEqual(r)
+    const md = proofMarkdown(r)
+    expect(proofMarkdown(fromJson)).toBe(md)
+    expect(md.split('\n').slice(0, 2)).toEqual(['<!-- loop:proof -->', `**loop:proof: ${verdict}**`])
+    expect(md).toContain(`- verdict: ${fromJson.reason}`)
+    for (const f of fromJson.files) expect(md).toContain(`- \`${f.path}\`: master: `)
+    expect(findEvidenceBlock(`x\n\n${md}\n\ny`, 'proof')).toBe(md)
+  })
+
+  it('holds the per-side status and counts of each file', () => {
+    const f = (JSON.parse(JSON.stringify(proved)) as ProofResult).files[0]
+    expect(f.master).toEqual({ state: 'load-error', message: 'Cannot find module' })
+    expect(f.branch).toEqual({ state: 'ran', status: 'passed', passed: 3, failed: 0, skipped: 0 })
   })
 })
 

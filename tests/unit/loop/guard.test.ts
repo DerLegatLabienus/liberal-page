@@ -6,8 +6,11 @@ import {
   CHECKS,
   evaluate,
   extractSpecifiers,
+  buildGuardResult,
   guardLines,
+  guardMarkdown,
   isScannedFile,
+  parseArgs,
   KNOWN_EXCEPTIONS,
   layeringViolation,
   newEdges,
@@ -33,8 +36,15 @@ import {
   prodDataScripts,
   type Edge,
   type GuardContext,
+  type GuardEvaluation,
+  type GuardResult,
+  type ScanStats,
 } from '../../../scripts/loop/guard'
-import { findEvidenceBlock, formatEvidenceBlock } from '../../../scripts/loop/evidence'
+import { findEvidenceBlock } from '../../../scripts/loop/evidence'
+
+const TREE = { commit: 'def5678', dirty: false }
+/** The result as the command builds it, for rendering. */
+const res = (e: GuardEvaluation, stats: ScanStats) => buildGuardResult(e, stats, TREE)
 
 describe('extractSpecifiers', () => {
   it('finds import/export from, side-effect, dynamic import and vi.mock', () => {
@@ -382,7 +392,7 @@ describe('guardLines', () => {
       addedPackages: [{ name: 'zod', version: '^3', list: 'dependencies' }],
       newEdges: [edge('src/hooks/a.ts', 'server/services/b.ts')],
     }))
-    const lines = guardLines(r, { scanned: { base: 10, head: 11 }, edges: { base: 4, head: 5 }, base: 'abc1234' })
+    const lines = guardLines(res(r, { scanned: { base: 10, head: 11 }, edges: { base: 4, head: 5 }, base: 'abc1234' }))
     expect(lines).toContain('- packages added: 1')
     expect(lines).toContain('  - `zod@^3` (dependencies): undeclared')
     expect(lines).toContain('- new cross-area imports: 1')
@@ -390,14 +400,111 @@ describe('guardLines', () => {
     expect(lines.some((l) => l.startsWith('- layering violations: 1'))).toBe(true)
     expect(lines.some((l) => l.includes('violation') && l.includes('src/ never imports server/'))).toBe(true)
     expect(lines).not.toContain('')
-    const block = formatEvidenceBlock({ command: 'guard', verdict: r.verdict, commit: 'abc', dirty: false, lines })
+    const block = guardMarkdown(res(r, { scanned: { base: 10, head: 11 }, edges: { base: 4, head: 5 }, base: 'abc1234' }))
+    expect(block.split('\n').slice(3)).toEqual(lines)
     expect(findEvidenceBlock(`${block}\n\nafter`, 'guard')).toBe(block)
   })
   it('says none for empty sections', () => {
-    const lines = guardLines(evaluate(ctx()), { scanned: { base: 1, head: 1 }, edges: { base: 0, head: 0 }, base: 'abc' })
+    const lines = guardLines(res(evaluate(ctx()), { scanned: { base: 1, head: 1 }, edges: { base: 0, head: 0 }, base: 'abc' }))
     expect(lines).toContain('- packages added: none')
     expect(lines).toContain('- new cross-area imports: none')
     expect(lines).toContain('- layering violations: none')
+  })
+})
+
+describe('buildGuardResult: the JSON result and the Markdown agree', () => {
+  const stats: ScanStats = {
+    base: 'abc1234', scanned: { base: 10, head: 11 }, edges: { base: 4, head: 6 },
+    planFile: 'plan.md', planItems: 1, planRisky: ['migrations'],
+  }
+  const passing = ctx({
+    addedPackages: [{ name: 'zod', version: '^3', list: 'dependencies' }],
+    plan: parsePlan('**New dependencies:** zod'),
+    riskyDeclared: ['migrations'],
+    changedPaths: ['server/db/migrations/0030_x.sql'],
+    migrations: { added: [{ file: 'server/db/migrations/0030_x.sql', sql: 'ALTER TABLE a ADD COLUMN b int;' }], edited: [], unjournaled: [] },
+    migrationRun: { ok: true, applied: 31, total: 31 },
+  })
+  const failing = ctx({
+    addedPackages: [{ name: 'left-pad', version: '^1', list: 'devDependencies' }],
+    nonRegistry: [{ name: 'evil', version: 'github:x/evil', list: 'dependencies' }],
+    newEdges: [edge('src/hooks/a.ts', 'server/services/b.ts')],
+    changedPaths: ['scripts/loop/guard.ts', 'server/db/migrations/0031_y.sql', 'server/db/migrations/0001_a.sql'],
+    riskyUnclear: ['database stuff'],
+    loopScriptChanges: ['loop:guard'],
+    migrations: {
+      added: [{ file: 'server/db/migrations/0031_y.sql', sql: 'ALTER TABLE a DROP COLUMN `b`;' }],
+      edited: ['server/db/migrations/0001_a.sql'],
+      unjournaled: ['server/db/migrations/0031_y.sql'],
+    },
+    journalOutside: ['../x'],
+    migrationRun: { ok: false, error: 'syntax error at or near "x"' },
+  })
+
+  it('holds the header, the scan, the plan and one typed list per check', () => {
+    const r = res(evaluate(passing), stats)
+    expect(r).toMatchObject({
+      schemaVersion: 1, command: 'guard', verdict: 'pass', commit: 'def5678', dirty: false, base: 'abc1234',
+      scan: { filesScanned: { base: 10, head: 11 }, crossAreaImports: { base: 4, head: 6 } },
+      plan: { file: 'plan.md', riskyAreas: ['migrations'], newDependencyItems: 1 },
+      packagesAdded: [{ name: 'zod', version: '^3', list: 'dependencies', source: 'registry', status: 'ok' }],
+      crossAreaImports: [], layeringViolations: [], guardrailPaths: [], destructive: [],
+      riskyAreas: [{ area: 'migrations', paths: ['server/db/migrations/0030_x.sql'], status: 'ok' }],
+      migrations: [{ kind: 'applied', applied: 31, total: 31, status: 'ok' }],
+    })
+    expect(res(evaluate(ctx()), { ...stats, planFile: undefined }).plan).toBeNull()
+  })
+
+  it('types each failing finding', () => {
+    const r = res(evaluate(failing), stats)
+    expect(r.verdict).toBe('fail')
+    expect(r.packagesAdded.map((p) => [p.name, p.source, p.status])).toEqual([
+      ['left-pad', 'registry', 'undeclared'], ['evil', 'outside-registry', 'violation'],
+    ])
+    expect(r.crossAreaImports).toEqual([{
+      from: 'src/hooks/a.ts', to: 'server/services/b.ts', edge: { from: 'src/hooks', to: 'server/services' }, status: 'undeclared',
+    }])
+    expect(r.layeringViolations).toEqual([{
+      from: 'src/hooks/a.ts', to: 'server/services/b.ts', rule: 'src/ never imports server/', status: 'violation',
+    }])
+    expect(r.riskyAreas).toContainEqual({ unclearPlanItem: 'database stuff', status: 'unclear' })
+    expect(r.guardrailPaths).toEqual([
+      { kind: 'path', name: 'scripts/loop/guard.ts', status: 'violation' },
+      { kind: 'loop-script', name: 'loop:guard', status: 'violation' },
+    ])
+    expect(r.migrations.map((m) => m.kind)).toEqual(['journal-outside', 'unjournaled', 'failed'])
+    expect(r.destructive).toEqual([
+      { file: 'server/db/migrations/0031_y.sql', statement: expect.stringContaining('DROP COLUMN'), reason: expect.any(String), status: 'violation' },
+      { file: 'server/db/migrations/0001_a.sql', statement: null, reason: 'a migration already on the base was edited', status: 'violation' },
+    ])
+  })
+
+  it.each([
+    ['a pass', passing, 'PASS'],
+    ['a fail', failing, 'FAIL'],
+  ])('renders the same Markdown from the JSON as from the object, for %s', (_label, c, verdict) => {
+    const evaluation = evaluate(c)
+    const r = res(evaluation, stats)
+    const fromJson = JSON.parse(JSON.stringify(r)) as GuardResult
+    expect(fromJson).toEqual(r)
+    const md = guardMarkdown(r)
+    expect(guardMarkdown(fromJson)).toBe(md)
+    expect(md.split('\n').slice(0, 2)).toEqual(['<!-- loop:guard -->', `**loop:guard: ${verdict}**`])
+    // every finding the evaluation made is in the block with its status
+    for (const f of evaluation.findings) expect(md).toContain(`  - ${f.subject}: ${f.status}`)
+    expect(md).not.toMatch(/\n\s*\n/)
+  })
+})
+
+describe('parseArgs', () => {
+  it('reads --base, --plan and --json', () => {
+    expect(parseArgs([])).toEqual({ json: false })
+    expect(parseArgs(['--json', '--base', 'abc', '--plan', 'p.md'])).toEqual({ base: 'abc', plan: 'p.md', json: true })
+  })
+  it('refuses unknown flags and a flag where a value belongs', () => {
+    expect(() => parseArgs(['--bogus'])).toThrow(/unknown argument/)
+    expect(() => parseArgs(['--base'])).toThrow(/needs a value/)
+    expect(() => parseArgs(['--base', '--json'])).toThrow(/needs a value/)
   })
 })
 
@@ -642,7 +749,7 @@ describe('risky-area, guardrail and migration checks', () => {
     })
     const r = evaluate(c)
     expect(r.verdict).toBe('pass')
-    const lines = guardLines(r, { scanned: { base: 1, head: 1 }, edges: { base: 0, head: 0 }, base: 'abc' })
+    const lines = guardLines(res(r, { scanned: { base: 1, head: 1 }, edges: { base: 0, head: 0 }, base: 'abc' }))
     expect(lines).toContain('- migrations apply:')
     expect(lines).toContain('  - 31 of 31 migration(s) applied to a fresh in-memory database: ok')
     expect(lines).toContain('- destructive migration statements: none')
