@@ -7,6 +7,7 @@ import {
   Scratch,
   classifyBranch,
   compareRefactorTests,
+  movedTestFiles,
   fixVerdict,
   formatFileResult,
   isTestFile,
@@ -307,6 +308,57 @@ describe('compareRefactorTests', () => {
     expect(changed("import { type a } from './a'")).toEqual(['`tests/a.test.ts`: imported names changed: removed `a`, added `type a`'])
     expect(changed("import type { a } from './a'")).toEqual(['`tests/a.test.ts`: imported names changed: removed `a`, added `type a`'])
     expect(changed("import '../setup'\nimport { a } from './a'")).toEqual(['`tests/a.test.ts`: imported names changed: added side-effect import'])
+  })
+
+  describe('tests moved out of a deleted file', () => {
+    const a = "import { x } from './x'\nimport type { T } from './t'\n\nit('a', () => {\n  expect(x()).toBe(1)\n})\n"
+    const b = "import { y } from './y'\n\ndescribe('b', () => {\n  it('b', () => expect(y()).toBe(2))\n})\n"
+    const indent = (s: string) => s.split('\n').map((l) => (l ? `  ${l}` : l)).join('\n')
+    const merged = (extra = '') =>
+      "import { x } from '../x'\nimport { T } from '../t'\nimport { y } from '../y'\n" + extra +
+      `describe('a', () => {\n${indent("it('a', () => {\n  expect(x()).toBe(1)\n})")}\n})\n` +
+      `describe('b', () => {\n${indent("describe('b', () => {\n  it('b', () => expect(y()).toBe(2))\n})")}\n})\n`
+    const run = (headText: string, aText = a) => compareRefactorTests([
+      { path: 'tests/a.test.ts', baseText: aText, headText: null },
+      { path: 'tests/b.test.ts', baseText: b, headText: null },
+      { path: 'tests/ab.test.ts', baseText: null, headText },
+    ])
+
+    it('passes deleted files whose tests sit unchanged, indented, in a new file of wrappers', () => {
+      expect(run(merged())).toEqual([])
+      expect(movedTestFiles([
+        { path: 'tests/a.test.ts', baseText: a, headText: null },
+        { path: 'tests/b.test.ts', baseText: b, headText: null },
+        { path: 'tests/ab.test.ts', baseText: null, headText: merged() },
+      ]).moved).toEqual(new Map([['tests/a.test.ts', 'tests/ab.test.ts'], ['tests/b.test.ts', 'tests/ab.test.ts']]))
+    })
+    // A block that does not match stays in the receiving file as extra lines, so that file moves nothing.
+    const allRejected = (extra: string) => [
+      `\`tests/ab.test.ts\`: receives moved tests but also adds \`${extra}\``,
+      '`tests/a.test.ts`: test file deleted',
+      '`tests/b.test.ts`: test file deleted',
+    ]
+    it('reports a moved test whose logic changed', () => {
+      expect(run(merged().replace('toBe(1)', 'toBe(9)'))).toEqual(allRejected("it('a', () => {"))
+    })
+    it('reports a moved test that lost an imported name', () => {
+      expect(run(merged().replace("import { T } from '../t'\n", ''))).toEqual(allRejected("it('a', () => {"))
+    })
+    it('reports a receiving file that adds anything beside the moved tests', () => {
+      expect(run(merged("beforeEach(() => { vi.spyOn(Math, 'random') })\n"))).toEqual([
+        "`tests/ab.test.ts`: receives moved tests but also adds `beforeEach(() => { vi.spyOn(Math, 'random') })`",
+        '`tests/a.test.ts`: test file deleted',
+        '`tests/b.test.ts`: test file deleted',
+      ])
+    })
+    it('never moves a block holding a file-scoped call such as vi.mock', () => {
+      const mocked = a.replace("\nit('a'", "\nvi.mock('./x')\nit('a'")
+      const head = merged().replace("  it('a', () => {", "  vi.mock('../x')\n  it('a', () => {")
+      expect(run(head, mocked)).toContain('`tests/a.test.ts`: test file deleted')
+    })
+    it('needs one uniform indent: a block re-indented line by line is changed logic', () => {
+      expect(run(merged().replace('    expect(x()).toBe(1)', '  expect(x()).toBe(1)'))).toContain('`tests/a.test.ts`: test file deleted')
+    })
   })
 
   it('still reports changed logic after a regrouped import', () => {

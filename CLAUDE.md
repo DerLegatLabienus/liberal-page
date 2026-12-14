@@ -291,9 +291,7 @@ ever needed.
 
 ### Poller
 
-Started by `server/index.ts` on listen. Default interval: 6 hours (`POLL_INTERVAL_MS`). On total failure, backs off exponentially from 1 min up to 10 min.
-
-Each cycle: polls bills via oknesset, fetches committee sessions and runs `committee-session-enricher`, fetches MK activity via `knesset-scraper`. Sets `hasNewData: true` when new content is detected. All writes go through `BillsRepository`, `CommitteesRepository`, and `MksRepository` — no JSON file writing.
+What each cycle does, its interval and its failure backoff: `docs/architecture.md` § Poller.
 
 ### Repositories and caches
 

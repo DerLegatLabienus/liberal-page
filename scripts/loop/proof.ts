@@ -25,7 +25,11 @@
 //   namespace, type-only) and local alias, plus side-effect imports, so moving a name to another
 //   import statement is no change but renaming, aliasing or adding one is. Only quoted module
 //   paths (import, export-from, import(), vi.mock, vi.doMock, vi.importActual and friends) and
-//   how names are grouped into import statements are ignored. Any change to test infrastructure fails: non-test files under tests/,
+//   how names are grouped into import statements are ignored. A deleted test file passes only
+//   when its tests moved unchanged into a test file new on the branch: the same lines, shifted
+//   by one indent, with every name it imported, and nothing else in that file but imports and
+//   `describe('x', () => {` / `})` wrapper lines (see movedTestFiles); a block holding a
+//   file-scoped call (vi.mock, vi.hoisted) cannot move. Any change to test infrastructure fails: non-test files under tests/,
 //   vitest.config.ts, src/test-setup.ts, src/__mocks__/** and any *.snap.
 // - An explicit `--base` is reduced to its merge base with HEAD (see resolveBase), so the checkout,
 //   the file reads and the diff all use the branch point.
@@ -328,13 +332,76 @@ function minus(a: string[], b: string[]): string[] {
   })
 }
 
-/** One problem line per test file whose logic changed or that was deleted; empty = fine. */
-export function compareRefactorTests(entries: RefactorTestEntry[]): string[] {
+/** A line that only opens or closes a wrapper around moved tests: `describe('x', () => {` or `})`. */
+const WRAPPER_LINE = /^\s*(describe\(\s*(['"`])[^'"`\n]*\2\s*,\s*\(\)\s*=>\s*\{|\}\)\s*;?)$/
+/** Calls whose effect is the whole file, so a block holding one cannot move into another file. */
+const FILE_SCOPED = /\bvi\.(mock|doMock|unmock|doUnmock|hoisted)\b/
+
+/** Where `block` sits in `lines` as a contiguous run, every line shifted by one whitespace prefix. */
+function findShifted(lines: string[], block: string[], used: boolean[]): number {
+  for (let i = 0; i + block.length <= lines.length; i++) {
+    if (!lines[i].endsWith(block[0])) continue
+    const prefix = lines[i].slice(0, lines[i].length - block[0].length)
+    if (!/^\s*$/.test(prefix)) continue
+    let ok = true
+    for (let k = 0; k < block.length && ok; k++) ok = !used[i + k] && lines[i + k] === prefix + block[k]
+    if (ok) return i
+  }
+  return -1
+}
+
+/**
+ * Deleted test files whose tests moved, unchanged, into a test file new on the branch: the
+ * deleted file's body (its imports aside) appears in the new file as one contiguous block, shifted
+ * by a single whitespace prefix, and every name it imported is imported there too. A new file that
+ * receives moved tests may hold nothing else: imports, the moved blocks and wrapper lines
+ * (`describe('x', () => {` / `})`) only. Fails closed: a block with a file-scoped call
+ * (`vi.mock`, `vi.hoisted`, ...) or a receiving file with any other line moves nothing.
+ */
+export function movedTestFiles(entries: RefactorTestEntry[]): { moved: Map<string, string>; problems: string[] } {
+  const moved = new Map<string, string>()
   const problems: string[] = []
+  const targets = entries
+    .filter((e) => e.baseText === null && e.headText !== null)
+    .map((e) => {
+      const s = splitImports(normaliseTestText(e.headText as string))
+      return { path: e.path, bindings: new Set(s.bindings), lines: s.body, used: s.body.map(() => false), got: [] as string[] }
+    })
+  for (const e of entries) {
+    if (e.headText !== null || e.baseText === null) continue
+    const src = splitImports(normaliseTestText(e.baseText))
+    if (src.body.length === 0 || src.body.some((l) => FILE_SCOPED.test(l))) continue
+    for (const t of targets) {
+      const covered = src.bindings.every((b) => t.bindings.has(b) || (b.startsWith('type ') && t.bindings.has(b.slice(5))))
+      if (!covered) continue
+      const at = findShifted(t.lines, src.body, t.used)
+      if (at === -1) continue
+      for (let k = 0; k < src.body.length; k++) t.used[at + k] = true
+      t.got.push(e.path)
+      moved.set(e.path, t.path)
+      break
+    }
+  }
+  for (const t of targets) {
+    if (t.got.length === 0) continue
+    const extra = t.lines.find((l, i) => !t.used[i] && !WRAPPER_LINE.test(l))
+    if (extra === undefined) continue
+    problems.push(`\`${t.path}\`: receives moved tests but also adds \`${clip(extra)}\``)
+    for (const p of t.got) moved.delete(p)
+  }
+  return { moved, problems }
+}
+
+/**
+ * One problem line per test file whose logic changed or that was deleted; empty = fine. A deleted
+ * test file whose tests moved unchanged into a new test file (see movedTestFiles) is no problem.
+ */
+export function compareRefactorTests(entries: RefactorTestEntry[]): string[] {
+  const { moved, problems } = movedTestFiles(entries)
   for (const e of entries) {
     if (e.baseText === null) continue // a new test file: adding tests changes no existing logic
     if (e.headText === null) {
-      problems.push(`\`${e.path}\`: test file deleted`)
+      if (!moved.has(e.path)) problems.push(`\`${e.path}\`: test file deleted`)
       continue
     }
     const base = splitImports(normaliseTestText(e.baseText))
@@ -579,6 +646,9 @@ async function prove(repo: string, args: Args, scratch: Scratch): Promise<{ verd
     const files = entries
       .filter((e) => e.headText !== null && e.baseText !== null && !flagged.has(e.path))
       .map((e) => ({ path: e.path, note: 'test logic unchanged' }))
+    for (const [from, to] of movedTestFiles(entries).moved) {
+      files.push({ path: from, note: `tests moved unchanged into \`${to}\`` })
+    }
     if (problems.length > 0) {
       return finish({ files, problems, reason: refactorVerdict(problems, null, null).reason }, false)
     }

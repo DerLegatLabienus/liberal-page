@@ -258,12 +258,12 @@ All tracked parliament data, feature flags, knesset config, and summaries cache 
 
 ## Poller
 
-`server/index.ts` starts `startPoller()` when the Express server begins listening. The interval is controlled by `POLL_INTERVAL_MS` and defaults to 6 hours.
+`server/index.ts` starts `startPoller()` when the Express server begins listening. The interval is controlled by `POLL_INTERVAL_MS` and defaults to 6 hours. A cycle fails only when the bill, committee and MK polls all fail; then the next one comes sooner: after 1 minute, doubling up to 10 minutes, until a cycle succeeds (`BACKOFF_INITIAL_MS` / `BACKOFF_MAX_MS` in `server/services/poller.ts`). The committee-list refresh, storage reclaiming and delivery-status polling never count toward success or failure.
 
 The poller:
 
 - Checks bills through oknesset and marks changed status with `hasNewData`.
-- Checks committee sessions and summarizes protocol files when available.
+- Checks committee sessions (`committee-session-enricher`) and summarizes protocol files when available.
 - Checks MK activity through the Knesset website API (`GetParlamentayActivity`), which returns private bills, plenary votes, and parliamentary questions in the same order the Knesset website displays them. Uses `knesset_site_id` (e.g. 1116) as the MK identifier.
 - Updates `lastPolledAt`.
 - Sends **bill-status alert digests** (`sendBillAlerts`): bills whose status changed this cycle
