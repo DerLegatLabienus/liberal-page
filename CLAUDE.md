@@ -35,9 +35,9 @@ npm run db:import-mks    # import all current-Knesset MKs as letter_contacts (id
 npm run db:up            # start local Postgres (Docker)
 npm run db:down          # stop local Postgres
 npm run db:reset         # wipe volume and start fresh (ephemeral)
-npm run -s loop:gate [-- --json]  # run the four gate checks, print one evidence block, or with --json the same result as one JSON object (exit 0 only if all pass; failing checks' last 20 lines on stderr)
-npm run -s loop:guard -- [--base <ref>] [--plan <plan.md>] [--json]  # vs the plan: new packages, cross-area imports, layering, risky areas; always fails on guardrail paths, loop:* scripts, non-registry packages and migrations that don't apply or that drop/rename/retype/delete; exit 0 pass, 1 fail, 2 could not run; --json prints the result as JSON
-npm run -s loop:proof -- [--base <ref>] [--refactor] [--json]  # prove the branch's tests fail on master's source and pass on the branch (refactor: test logic unchanged, suite green on both); exit 0 proved/exempt, 1 otherwise; --json prints the result as JSON
+npm run -s loop:gate [-- --markdown]  # run the four gate checks, print the result as one JSON object, or with --markdown as one evidence block (exit 0 only if all pass; failing checks' last 20 lines on stderr)
+npm run -s loop:guard -- [--base <ref>] [--plan <plan.md>] [--markdown]  # vs the plan: new packages, cross-area imports, layering, risky areas; always fails on guardrail paths, loop:* scripts, non-registry packages and migrations that don't apply or that drop/rename/retype/delete; exit 0 pass, 1 fail, 2 could not run; prints JSON, --markdown prints the evidence block
+npm run -s loop:proof -- [--base <ref>] [--refactor] [--markdown]  # prove the branch's tests fail on master's source and pass on the branch (refactor: test logic unchanged, suite green on both); exit 0 proved/exempt, 1 otherwise; prints JSON, --markdown prints the evidence block
 ```
 
 ### Local database

@@ -1,5 +1,5 @@
 // CLI for the unattended loop: show that the branch's tests mean something.
-// Usage: npm run -s loop:proof [-- --base <ref>] [-- --refactor] [-- --json]
+// Usage: npm run -s loop:proof [-- --base <ref>] [-- --refactor] [-- --markdown]
 //
 // Compares HEAD with its base (the merge base with origin/master or master; `--base` overrides).
 // - Docs-only branch (every changed path is *.md or under docs/): exempt, passes.
@@ -41,8 +41,8 @@
 //
 // The result is one ProofResult (defined below; its header in evidence.ts): the kind of branch, its base, per test file
 // what vitest reported on master's source and on the branch, refactor problems and suite runs,
-// and the reason for the verdict. It is printed as one `<!-- loop:proof -->` evidence block, or
-// with `--json` as the object itself.
+// and the reason for the verdict. It is printed as the object itself in JSON by default (`--json`
+// says so explicitly), or as one `<!-- loop:proof -->` evidence block with `--markdown`.
 // Exit codes: 0 = proved or exempt; 1 = not proved, no tests, or the proof could not run.
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
@@ -106,16 +106,17 @@ export function classifyBranch(input: ClassifyInput): { kind: ProofKind; testFil
 export interface Args {
   base?: string
   refactor: boolean
-  /** Print the result as JSON instead of the Markdown block. */
+  /** Print the result as JSON (the default); false with `--markdown`. */
   json: boolean
 }
 
 export function parseArgs(argv: string[]): Args {
-  const args: Args = { refactor: false, json: false }
+  const args: Args = { refactor: false, json: true }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--refactor') args.refactor = true
     else if (a === '--json') args.json = true
+    else if (a === '--markdown') args.json = false
     else if (a.startsWith('--base=')) args.base = a.slice('--base='.length)
     else if (a === '--base') {
       const v = argv[++i]
@@ -653,7 +654,7 @@ async function main(): Promise<number> {
     args = parseArgs(process.argv.slice(2))
   } catch (e) {
     console.error(`error: ${(e as Error).message}`)
-    console.error('usage: loop:proof [--base <ref>] [--refactor] [--json]')
+    console.error('usage: loop:proof [--base <ref>] [--refactor] [--json | --markdown]')
     return 1
   }
   const repo = fs.realpathSync(git(['rev-parse', '--show-toplevel'], process.cwd()))

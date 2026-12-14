@@ -300,11 +300,13 @@ The four reviewers that run on the PR afterwards, and the single review pass, do
 Three commands. Each builds one typed result object and prints it in one of two forms, both
 rendered from that same object so they cannot disagree:
 
-- **By default, a fixed-format Markdown block** that starts with a marker comment
+- **By default (or with `--json`), the object itself**, as one JSON document on stdout and
+  nothing else.
+- **With `--markdown`, a fixed-format Markdown block** that starts with a marker comment
   (`<!-- loop:gate -->` and so on) and a verdict line (`**loop:gate: PASS**`), so a later check
   can find it.
-- **With `--json`, the object itself**, as one JSON document on stdout and nothing else. Exit
-  codes are the same in both forms.
+
+Exit codes are the same in both forms.
 
 Every result starts with `schemaVersion` (1), `command`, `verdict`, `commit` and `dirty`;
 `loop:proof` and `loop:guard` add `base`. Each then adds its own typed details: the gate a

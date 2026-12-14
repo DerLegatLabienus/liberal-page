@@ -1,12 +1,12 @@
 // CLI for the unattended loop: run the gate (the four checks every push needs) and print the
 // result as one evidence block, so a PR carries gate results produced by a script.
-// Usage: npm run -s loop:gate [-- --json]
+// Usage: npm run -s loop:gate [-- --markdown]
 //
 // All four checks run even when one fails: `npm test`, `npx tsc --noEmit`, `npm run lint`,
 // `npm run build`. The result is one GateResult (defined below; its header in evidence.ts): per check its command, verdict,
 // exit code and a summary with the counts read from its output (tests passed/failed/skipped,
-// type errors, lint errors/warnings). stdout carries only that result: the Markdown block by
-// default, or the object as JSON with `--json`. Progress and the last lines of each failing
+// type errors, lint errors/warnings). stdout carries only that result: the object as JSON by
+// default (`--json` says so explicitly), or the Markdown block with `--markdown`. Progress and the last lines of each failing
 // check go to stderr. Each check runs through `sh -c '<command> 2>&1'`, so its
 // stdout and stderr arrive as one stream in the order they were written.
 //
@@ -334,11 +334,15 @@ function readRootTsconfig(): string | null {
   }
 }
 
-/** `--json` or nothing; anything else is an error. */
+/** JSON unless `--markdown` comes after any `--json`; anything else is an error. */
 export function parseGateArgs(argv: string[]): { json: boolean } {
-  const unknown = argv.find((a) => a !== '--json')
-  if (unknown !== undefined) throw new Error(`unknown argument: ${unknown}`)
-  return { json: argv.includes('--json') }
+  let json = true
+  for (const a of argv) {
+    if (a === '--json') json = true
+    else if (a === '--markdown') json = false
+    else throw new Error(`unknown argument: ${a}`)
+  }
+  return { json }
 }
 
 export interface GateDeps {
@@ -365,7 +369,7 @@ export function main(deps: GateDeps = defaultDeps, argv: string[] = []): number 
     args = parseGateArgs(argv)
   } catch (e) {
     stderr(`error: ${(e as Error).message}`)
-    stderr('usage: npm run -s loop:gate [-- --json]')
+    stderr('usage: npm run -s loop:gate [-- --json | --markdown]')
     return 2
   }
   // Taken before the checks run, so the block describes the tree the gate ran on.

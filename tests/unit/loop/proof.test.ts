@@ -85,13 +85,14 @@ describe('classifyBranch', () => {
 
 describe('parseArgs', () => {
   it('reads --base and --refactor', () => {
-    expect(parseArgs([])).toEqual({ refactor: false, json: false })
-    expect(parseArgs(['--base', 'abc', '--refactor'])).toEqual({ base: 'abc', refactor: true, json: false })
-    expect(parseArgs(['--base=abc'])).toEqual({ base: 'abc', refactor: false, json: false })
+    expect(parseArgs([])).toEqual({ refactor: false, json: true })
+    expect(parseArgs(['--base', 'abc', '--refactor'])).toEqual({ base: 'abc', refactor: true, json: true })
+    expect(parseArgs(['--base=abc'])).toEqual({ base: 'abc', refactor: false, json: true })
   })
 
-  it('reads --json', () => {
+  it('prints JSON by default, the Markdown block with --markdown', () => {
     expect(parseArgs(['--json', '--base', 'abc'])).toEqual({ base: 'abc', refactor: false, json: true })
+    expect(parseArgs(['--markdown'])).toEqual({ refactor: false, json: false })
     expect(() => parseArgs(['--base', '--json'])).toThrow(/--base needs a ref/)
   })
 

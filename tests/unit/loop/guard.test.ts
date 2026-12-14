@@ -497,8 +497,9 @@ describe('buildGuardResult: the JSON result and the Markdown agree', () => {
 })
 
 describe('parseArgs', () => {
-  it('reads --base, --plan and --json', () => {
-    expect(parseArgs([])).toEqual({ json: false })
+  it('reads --base, --plan, --json and --markdown; JSON is the default', () => {
+    expect(parseArgs([])).toEqual({ json: true })
+    expect(parseArgs(['--markdown', '--plan', 'p.md'])).toEqual({ plan: 'p.md', json: false })
     expect(parseArgs(['--json', '--base', 'abc', '--plan', 'p.md'])).toEqual({ base: 'abc', plan: 'p.md', json: true })
   })
   it('refuses unknown flags and a flag where a value belongs', () => {

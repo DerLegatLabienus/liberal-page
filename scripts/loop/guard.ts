@@ -1,5 +1,5 @@
 // CLI for the unattended loop: check a branch against its plan and the rules for risky work.
-// Usage: npm run -s loop:guard -- [--base <ref>] [--plan <plan.md>] [--json]
+// Usage: npm run -s loop:guard -- [--base <ref>] [--plan <plan.md>] [--markdown]
 //
 // Compares the base (the merge base with origin/master or master, or --base) with HEAD. Both
 // trees are read from git objects; nothing is checked out and the working tree is never read.
@@ -15,8 +15,9 @@
 //     and edits to a migration already on the base.
 // The result is one GuardResult (defined below; its header in evidence.ts): the base, the scan, the plan, and per check a
 // list of typed findings (packagesAdded, crossAreaImports, layeringViolations, riskyAreas,
-// guardrailPaths, migrations, destructive), each with its status. It is printed on stdout as one
-// evidence block (`<!-- loop:guard -->`), or with `--json` as the object itself.
+// guardrailPaths, migrations, destructive), each with its status. It is printed on stdout as the object
+// itself in JSON by default (`--json` says so explicitly), or as one evidence block
+// (`<!-- loop:guard -->`) with `--markdown`.
 //
 // WHERE IT RUNS. A branch can edit this file and the `loop:guard` script, so the guard must
 // not be taken from the branch it judges. The loop runs master's copy: for example
@@ -1220,10 +1221,11 @@ interface GuardArgs {
 }
 
 export function parseArgs(argv: string[]): GuardArgs {
-  const args: GuardArgs = { json: false }
+  const args: GuardArgs = { json: true }
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i]
     if (flag === '--json') { args.json = true; continue }
+    if (flag === '--markdown') { args.json = false; continue }
     if (flag !== '--base' && flag !== '--plan') throw new Error(`unknown argument: ${flag}`)
     const value = argv[++i]
     if (!value || value.startsWith('--')) throw new Error(`${flag} needs a value`)
@@ -1240,7 +1242,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     if (args.plan) planText = readFileSync(args.plan, 'utf8')
   } catch (err) {
     console.error(`error: ${(err as Error).message}`)
-    console.error('usage: npm run -s loop:guard -- [--base <ref>] [--plan <plan.md>] [--json]')
+    console.error('usage: npm run -s loop:guard -- [--base <ref>] [--plan <plan.md>] [--json | --markdown]')
     return 2
   }
   const plan = parsePlan(planText)

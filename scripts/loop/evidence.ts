@@ -4,10 +4,10 @@
 //
 // Each command builds one typed result (`EvidenceHeader` plus its own details) and prints it in
 // one of two forms, both from that same object:
-//   - by default, a Markdown block that starts with a marker comment, so a later check (the PR
-//     body, the review pass) can find it without parsing prose. The marker names the command;
-//     the verdict line says whether it passed;
-//   - with `--json`, the object itself as one JSON document.
+//   - by default (or with `--json`), the object itself as one JSON document;
+//   - with `--markdown`, a Markdown block that starts with a marker comment, so a later check
+//     (the PR body, the review pass) can find it without parsing prose. The marker names the
+//     command; the verdict line says whether it passed.
 // For a PR body, `formatPrEvidence` writes the Markdown block followed by the JSON in a
 // collapsed `<details>` section, and `findEvidenceResult` reads the object back.
 import { execFileSync } from 'node:child_process'
@@ -67,7 +67,7 @@ export function findEvidenceBlock(text: string, command: EvidenceCommand): strin
 }
 
 /**
- * What a command prints on stdout: the result as JSON (`--json`), or its Markdown block. The
+ * What a command prints on stdout: the result as JSON (the default), or its Markdown block (`--markdown`). The
  * block is rendered here from the result itself, so the two forms cannot disagree.
  */
 export function formatOutput<R extends EvidenceHeader>(result: R, render: (r: R) => string, json: boolean): string {

@@ -10,6 +10,7 @@ import {
   flattenLine,
   gateVerdict,
   main,
+  parseGateArgs,
   tellingLine,
   summarizeCheck,
   tscNote,
@@ -352,7 +353,7 @@ describe('tscNote', () => {
 })
 
 describe('main', () => {
-  it('runs all four checks when the second fails, prints the block, sends the tail to stderr, returns 1', () => {
+  it('with --markdown, runs all four checks when the second fails, prints the block, sends the tail to stderr, returns 1', () => {
     const called: string[] = []
     const run = (check: { name: CheckResult['name']; display: string }): CheckResult => {
       called.push(check.name)
@@ -368,7 +369,7 @@ describe('main', () => {
       readTsconfig: () => null,
       stderr: (s) => err.push(s),
       stdout: (s) => out.push(s),
-    })
+    }, ['--markdown'])
     expect(code).toBe(1)
     expect(called).toEqual(['test', 'tsc', 'lint', 'build'])
     expect(err.join('\n')).toContain('src/a.ts(1,1): error TS2322: bad')
@@ -377,7 +378,7 @@ describe('main', () => {
     expect(block).toContain('- tsc (`npx tsc --noEmit`): FAIL (exit 2) — 1 error')
   })
 
-  it('returns 0 when all pass, and adds the tsconfig note to the tsc line', () => {
+  it('with --markdown, returns 0 when all pass, and adds the tsconfig note to the tsc line', () => {
     const out: string[] = []
     const code = main({
       run: (check) => ({ name: check.name, display: check.display, exitCode: 0, output: '' }),
@@ -385,12 +386,12 @@ describe('main', () => {
       readTsconfig: () => JSON.stringify({ files: [] }),
       stderr: () => {},
       stdout: (s) => out.push(s),
-    })
+    }, ['--markdown'])
     expect(code).toBe(0)
     expect(out.join('')).toContain('no errors (root tsconfig checks no files — #20)')
   })
 
-  it('prints only the result as JSON with --json, with the same exit code', () => {
+  it('prints only the result as JSON by default, with the same exit code', () => {
     const out: string[] = []
     const err: string[] = []
     const code = main({
@@ -401,7 +402,7 @@ describe('main', () => {
       readTsconfig: () => JSON.stringify({ files: [] }),
       stderr: (s) => err.push(s),
       stdout: (s) => out.push(s),
-    }, ['--json'])
+    })
     expect(code).toBe(1)
     expect(out).toHaveLength(1)
     const parsed = JSON.parse(out[0]) as GateResult
@@ -409,6 +410,13 @@ describe('main', () => {
     expect(parsed.checks.find((c) => c.name === 'lint')?.summary.lint).toEqual({ errors: 2, warnings: 0 })
     expect(parsed.checks.find((c) => c.name === 'tsc')?.note).toBe(TSC_NO_FILES_NOTE)
     expect(err.join('\n')).toContain('lint failed')
+  })
+
+  it('reads --json and --markdown, the last one winning', () => {
+    expect(parseGateArgs([])).toEqual({ json: true })
+    expect(parseGateArgs(['--json'])).toEqual({ json: true })
+    expect(parseGateArgs(['--markdown'])).toEqual({ json: false })
+    expect(parseGateArgs(['--markdown', '--json'])).toEqual({ json: true })
   })
 
   it('returns 2 on an unknown argument, before running anything', () => {
