@@ -3,7 +3,7 @@
 // Usage: npm run -s loop:gate [-- --json]
 //
 // All four checks run even when one fails: `npm test`, `npx tsc --noEmit`, `npm run lint`,
-// `npm run build`. The result is one GateResult (see evidence.ts): per check its command, verdict,
+// `npm run build`. The result is one GateResult (defined below; its header in evidence.ts): per check its command, verdict,
 // exit code and a summary with the counts read from its output (tests passed/failed/skipped,
 // type errors, lint errors/warnings). stdout carries only that result: the Markdown block by
 // default, or the object as JSON with `--json`. Progress and the last lines of each failing
@@ -398,7 +398,7 @@ export function main(deps: GateDeps = defaultDeps, argv: string[] = []): number 
   }
 
   const result = buildGateResult(results, state)
-  stdout(formatOutput(result, gateMarkdown(result), args.json))
+  stdout(formatOutput(result, gateMarkdown, args.json))
   return result.verdict === 'pass' ? 0 : 1
 }
 

@@ -39,7 +39,7 @@
 // another test run, CI=1, so missing snapshots fail instead of being written, and --no-cache, so
 // vitest's results cache is not written into the live node_modules through the symlink.
 //
-// The result is one ProofResult (see evidence.ts): the kind of branch, its base, per test file
+// The result is one ProofResult (defined below; its header in evidence.ts): the kind of branch, its base, per test file
 // what vitest reported on master's source and on the branch, refactor problems and suite runs,
 // and the reason for the verdict. It is printed as one `<!-- loop:proof -->` evidence block, or
 // with `--json` as the object itself.
@@ -680,7 +680,7 @@ async function main(): Promise<number> {
   const result: ProofResult = {
     schemaVersion: SCHEMA_VERSION, command: 'proof', verdict: outcome.pass ? 'pass' : 'fail', ...state, ...outcome.details,
   }
-  process.stdout.write(formatOutput(result, proofMarkdown(result), args.json))
+  process.stdout.write(formatOutput(result, proofMarkdown, args.json))
   return outcome.pass ? 0 : 1
 }
 

@@ -13,7 +13,7 @@
 //   - HEAD's migrations applied to a fresh in-memory pglite database,
 //   - new migrations that drop, rename, change a type or delete data (destructiveStatements),
 //     and edits to a migration already on the base.
-// The result is one GuardResult (see evidence.ts): the base, the scan, the plan, and per check a
+// The result is one GuardResult (defined below; its header in evidence.ts): the base, the scan, the plan, and per check a
 // list of typed findings (packagesAdded, crossAreaImports, layeringViolations, riskyAreas,
 // guardrailPaths, migrations, destructive), each with its status. It is printed on stdout as one
 // evidence block (`<!-- loop:guard -->`), or with `--json` as the object itself.
@@ -1044,7 +1044,7 @@ export function evaluate(ctx: GuardContext, checks: readonly AnyCheck[] = CHECKS
 }
 
 export interface ScanStats {
-  /** Short SHA of the base commit. */
+  /** The base commit; the result keeps its first 7 characters. */
   base: string
   scanned: { base: number; head: number }
   edges: { base: number; head: number }
@@ -1071,7 +1071,7 @@ export function buildGuardResult(
     verdict: evaluation.verdict,
     commit: tree.commit,
     dirty: tree.dirty,
-    base: stats.base,
+    base: stats.base.slice(0, 7),
     scan: { filesScanned: stats.scanned, crossAreaImports: stats.edges },
     plan: stats.planFile
       ? { file: stats.planFile, riskyAreas: stats.planRisky ?? [], newDependencyItems: stats.planItems ?? 0 }
@@ -1279,14 +1279,14 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   }
   const evaluation = evaluate(ctx)
   const result = buildGuardResult(evaluation, {
-    base: git(['rev-parse', '--short', base]).toString('utf8').trim(),
+    base,
     scanned: { base: baseScan.scanned, head: headScan.scanned },
     edges: { base: baseScan.edges.length, head: headScan.edges.length },
     planFile: args.plan,
     planItems: plan.items.length,
     planRisky: risky.areas,
   }, treeState())
-  process.stdout.write(formatOutput(result, guardMarkdown(result), args.json))
+  process.stdout.write(formatOutput(result, guardMarkdown, args.json))
   return result.verdict === 'pass' ? 0 : 1
 }
 

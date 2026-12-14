@@ -51,24 +51,25 @@ describe('formatOutput', () => {
   const result = { schemaVersion: SCHEMA_VERSION, command: 'gate', verdict: 'pass', commit: 'abc1234', dirty: false } as const
 
   it('prints the Markdown block by default', () => {
-    expect(formatOutput(result, '<!-- loop:gate -->', false)).toBe('<!-- loop:gate -->\n')
+    expect(formatOutput(result, (r) => `<!-- loop:${r.command} -->`, false)).toBe('<!-- loop:gate -->\n')
   })
 
   it('prints only the result as one JSON document with --json', () => {
-    const out = formatOutput(result, '<!-- loop:gate -->', true)
+    const out = formatOutput(result, () => '<!-- loop:gate -->', true)
     expect(out).not.toContain('<!--')
     expect(JSON.parse(out)).toEqual(result)
   })
 })
 
 describe('formatPrEvidence and findEvidenceResult', () => {
-  const result: EvidenceHeader<'guard'> & { items: string[] } = {
+  const result: EvidenceHeader<'guard'> & { packagesAdded: string[] } = {
     schemaVersion: SCHEMA_VERSION, command: 'guard', verdict: 'fail', commit: 'abc1234', dirty: true,
     // a value holding a fence and a blank line must not end the block or the fence early
-    items: ['`a.ts` → ```b.ts```', 'line\n\nbreak', '</details>'],
+    packagesAdded: ['`a.ts` → ```b.ts```', 'line\n\nbreak', '</details>'],
   }
-  const markdown = formatEvidenceBlock(result, ['- one finding'])
-  const pr = formatPrEvidence(result, markdown)
+  const render = (r: EvidenceHeader) => formatEvidenceBlock(r, ['- one finding'])
+  const markdown = render(result)
+  const pr = formatPrEvidence(result, render)
 
   it('writes the Markdown block, then the JSON in a collapsed details section with a json fence', () => {
     expect(pr.startsWith(`${markdown}\n\n<details><summary>loop:guard as JSON</summary>\n\n\`\`\`json\n`)).toBe(true)
@@ -89,8 +90,8 @@ describe('formatPrEvidence and findEvidenceResult', () => {
   })
 
   it('picks the block of the command asked for when a body holds several', () => {
-    const gate = { ...result, command: 'gate' as const, items: [] }
-    const body = `${formatPrEvidence(gate, 'g')}\n\n${pr}`
+    const gate = { schemaVersion: SCHEMA_VERSION, command: 'gate' as const, verdict: 'pass' as const, commit: 'a', dirty: false, checks: [] }
+    const body = `${formatPrEvidence(gate, () => 'g')}\n\n${pr}`
     expect(findEvidenceResult(body, 'guard')).toEqual(result)
     expect(findEvidenceResult(body, 'gate')).toEqual(gate)
     expect(findEvidenceResult(body, 'proof')).toBeNull()
@@ -104,6 +105,20 @@ describe('formatPrEvidence and findEvidenceResult', () => {
     expect(findEvidenceResult(fence({ ...result, dirty: 'no' }), 'guard')).toBeNull()
     expect(findEvidenceResult(fence([result]), 'guard')).toBeNull()
     expect(findEvidenceResult('no evidence here', 'guard')).toBeNull()
+  })
+
+  it('returns null for a result without the command\'s main list', () => {
+    const fence = (o: unknown) => `\`\`\`json\n${JSON.stringify(o)}\n\`\`\``
+    const { packagesAdded: _dropped, ...header } = result
+    expect(findEvidenceResult(fence(header), 'guard')).toBeNull()
+    expect(findEvidenceResult(fence({ ...header, command: 'gate' }), 'gate')).toBeNull()
+    expect(findEvidenceResult(fence({ ...header, command: 'gate', checks: [] }), 'gate')).not.toBeNull()
+  })
+
+  it('is not thrown off by an earlier empty or unclosed json fence', () => {
+    expect(findEvidenceResult(`Example:\n\`\`\`json\n\`\`\`\n\n${pr}`, 'guard')).toEqual(result)
+    expect(findEvidenceResult(`Example:\n\`\`\`json\n{ "half":\n\n${pr}`, 'guard')).toEqual(result)
+    expect(findEvidenceResult(`Example:\r\n\`\`\`json\r\n\r\n${pr.replace(/\n/g, '\r\n')}`, 'guard')).toEqual(result)
   })
 })
 

@@ -66,20 +66,23 @@ export function findEvidenceBlock(text: string, command: EvidenceCommand): strin
   return text.slice(start, end === -1 ? undefined : start + end)
 }
 
-/** What a command prints on stdout: the result as JSON (`--json`), or its Markdown block. */
-export function formatOutput(result: EvidenceHeader, markdown: string, json: boolean): string {
-  return `${json ? JSON.stringify(result, null, 2) : markdown}\n`
+/**
+ * What a command prints on stdout: the result as JSON (`--json`), or its Markdown block. The
+ * block is rendered here from the result itself, so the two forms cannot disagree.
+ */
+export function formatOutput<R extends EvidenceHeader>(result: R, render: (r: R) => string, json: boolean): string {
+  return `${json ? JSON.stringify(result, null, 2) : render(result)}\n`
 }
 
 /**
- * The block for a PR body: the Markdown block, a blank line, then the same result as JSON in a
- * collapsed `<details>` section with a json fence. Backticks in the JSON are written as \u0060
- * (still valid JSON), so no value can close the fence early.
+ * The block for a PR body: the Markdown block (rendered here from the result), a blank line,
+ * then the same result as JSON in a collapsed `<details>` section with a json fence. Backticks
+ * in the JSON are written as \u0060 (still valid JSON), so no value can close the fence early.
  */
-export function formatPrEvidence(result: EvidenceHeader, markdown: string): string {
+export function formatPrEvidence<R extends EvidenceHeader>(result: R, render: (r: R) => string): string {
   const json = JSON.stringify(result, null, 2).replace(/`/g, '\\u0060')
   return [
-    markdown,
+    render(result),
     '',
     `<details><summary>loop:${result.command} as JSON</summary>`,
     '',
@@ -91,28 +94,57 @@ export function formatPrEvidence(result: EvidenceHeader, markdown: string): stri
   ].join('\n')
 }
 
-const JSON_FENCE = /^```json[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]*\r?$/gm
+/**
+ * The bodies of the top-level json fences in a text: a line that is exactly ```` ```json ````
+ * opens one, the next line that is exactly ```` ``` ```` closes it. Read line by line, so an
+ * empty or unclosed fence earlier in the text cannot swallow a later one. Indented fences (in a
+ * list item or quote) and CR-only line ends are not read.
+ */
+function jsonFences(text: string): string[] {
+  const lines = text.split(/\r?\n/)
+  const fences: string[] = []
+  let open: string[] | null = null
+  for (const line of lines) {
+    const trimmed = line.replace(/[ \t]+$/, '')
+    if (open === null) {
+      if (trimmed === '```json') open = []
+    } else if (trimmed === '```') {
+      fences.push(open.join('\n'))
+      open = null
+    } else if (trimmed === '```json') {
+      open = [] // an unclosed fence: start again at the new one
+    } else {
+      open.push(line)
+    }
+  }
+  return fences
+}
+
+/** Each command's main list: a result without it is not one this reader understands. */
+const MAIN_LIST: Record<EvidenceCommand, string> = { gate: 'checks', proof: 'files', guard: 'packagesAdded' }
 
 /**
  * A command's result from a larger text (a PR body), read from the json fences that
  * `formatPrEvidence` writes (LF or CRLF). Returns the first fence that parses to an object with
- * this command, `schemaVersion` 1, a verdict, a commit and a tree state; null when there is
- * none, so a reader of another schema version fails closed rather than misreading fields.
+ * this command, `schemaVersion` 1, a verdict, a commit, a tree state and the command's main
+ * list; null when there is none, so a reader of another schema version fails closed rather than
+ * misreading fields.
  */
 export function findEvidenceResult<C extends EvidenceCommand>(text: string, command: C): EvidenceResults[C] | null {
-  for (const match of text.matchAll(JSON_FENCE)) {
+  for (const body of jsonFences(text)) {
     let parsed: unknown
     try {
-      parsed = JSON.parse(match[1])
+      parsed = JSON.parse(body)
     } catch {
       continue
     }
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) continue
-    const r = parsed as Partial<EvidenceHeader>
+    const r = parsed as Partial<EvidenceHeader> & Record<string, unknown>
     if (
       r.schemaVersion === SCHEMA_VERSION && r.command === command &&
       (r.verdict === 'pass' || r.verdict === 'fail') &&
-      typeof r.commit === 'string' && typeof r.dirty === 'boolean'
+      typeof r.commit === 'string' && typeof r.dirty === 'boolean' &&
+      Array.isArray(r[MAIN_LIST[command]])
     ) return parsed as EvidenceResults[C]
   }
   return null
