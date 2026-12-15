@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { freeName, loopBranchName, planRename, type RestPr } from '../../../scripts/loop/branch'
+import { freeName, loopBranchName } from '../../../scripts/loop/branch'
 import { extractItemId, isLoopBranch } from '../../../scripts/loop/select-item'
 
 describe('loopBranchName', () => {
@@ -24,10 +24,6 @@ describe('loopBranchName', () => {
 
   it('falls back to <type>/<issue> when the subject has no usable words', () => {
     expect(loopBranchName('chore: עדכון (#5)')).toBe('chore/5')
-  })
-
-  it('keeps a -blocked suffix from the current branch', () => {
-    expect(loopBranchName('fix: thing (#4)', 'claude/x-blocked')).toBe('fix/4-thing-blocked')
   })
 
   it('refuses a title without a trailing issue number or with an unknown type', () => {
@@ -56,39 +52,5 @@ describe('freeName', () => {
 
   it('gives up when every variant is taken', () => {
     expect(freeName('fix/1-a', () => true)).toBeNull()
-  })
-})
-
-describe('planRename', () => {
-  const REPO = 'DerLegatLabienus/liberal-page'
-  function pr(overrides: Partial<RestPr> = {}): RestPr {
-    return {
-      number: 60,
-      state: 'open',
-      title: 'fix(auth): use the primary token (#123)',
-      user: { login: 'DerLegatLabienus' },
-      head: { ref: 'claude/nifty-rubin-tuq1mu', repo: { full_name: REPO } },
-      base: { repo: { default_branch: 'master' } },
-      ...overrides,
-    }
-  }
-
-  it('renames a harness-named branch of an open loop PR', () => {
-    expect(planRename(pr(), REPO)).toEqual({ kind: 'rename', from: 'claude/nifty-rubin-tuq1mu', to: 'fix/123-use-primary-token' })
-  })
-
-  it('keeps a branch that already has the loop shape', () => {
-    expect(planRename(pr({ head: { ref: 'fix/123-x', repo: { full_name: REPO } } }), REPO)).toEqual({ kind: 'keep', branch: 'fix/123-x' })
-  })
-
-  it.each([
-    ['a closed PR', { state: 'closed' }],
-    ['another author', { user: { login: 'someone-else' } }],
-    ['a fork', { head: { ref: 'claude/x', repo: { full_name: 'someone-else/liberal-page' } } }],
-    ['a deleted fork', { head: { ref: 'claude/x', repo: null } }],
-    ['the default branch', { head: { ref: 'master', repo: { full_name: REPO } } }],
-    ['a title without an issue number', { title: 'Merge small test files' }],
-  ] as [string, Partial<RestPr>][])('refuses %s', (_label, overrides) => {
-    expect(planRename(pr(overrides), REPO).kind).toBe('not-applicable')
   })
 })

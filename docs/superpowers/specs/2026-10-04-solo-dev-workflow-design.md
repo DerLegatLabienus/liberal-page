@@ -385,22 +385,24 @@ so none is recorded as an ADR.
 
 ### Loop branch names (added 2026-12-15)
 
-The cloud session the loop runs in may put it on a branch of the harness's own naming
-(`claude/<random-words>`) and allow pushes only there. Such a name says nothing about the work,
-and the picker does not recognise it as a loop branch (it then relies on the `loop` label alone).
-Renaming is therefore a fixed step of a loop PR's life, done in code, not left to the agent:
+The cloud session the loop runs in puts it on a branch of the harness's own naming
+(`claude/<random-words>`). Pushed as is, that name says nothing about the work, and the picker
+does not recognise it as a loop branch (it then relies on the `loop` label alone).
 
-- `npm run loop:branch -- <pr>` (`scripts/loop/branch.ts`) builds `<type>/<issue>-slug` from the
-  PR title (`<type>(<scope>): <subject> (#<issue>)`; slug = first four meaningful ASCII words of
-  the subject) and renames the branch with GitHub's REST `POST branches/{branch}/rename`. GitHub
-  moves the open PR to the new name. A branch already of that shape is left alone; a taken name
-  gets `-2` … `-9`; a `-blocked` suffix is kept.
-- It acts only on an open PR opened by the owner from a branch in this repository, never the
-  default branch, and exits 2 for anything else.
-- Lifecycle: run right after the PR is opened (build step 7), and again at the end of a review
-  pass, after its push, so a PR that missed the first call is named without moving the branch
-  the pass pushes to. A failed branch lookup other than 404 stops the command rather than
-  counting as a free name.
+Tested on 2026-12-15 with a throwaway PR (#59): from that session, GitHub's branch-rename
+endpoint and deleting a branch are both refused by the session's proxy (HTTP 403), but pushing
+to any new branch name works. So a branch cannot be fixed after the first push; it has to be
+named right *before* it:
+
+- `npm run loop:branch -- "<pr title>"` (`scripts/loop/branch.ts`) builds `<type>/<issue>-slug`
+  from the title the PR will have (`<type>(<scope>): <subject> (#<issue>)`; slug = first four
+  meaningful ASCII words of the subject), checks GitHub for the name and adds `-2` … `-9` when it
+  is taken, and prints it. Exit 2 for a title of the wrong shape.
+- Lifecycle: build step 7 runs it, pushes with `git push -u origin HEAD:<name>` and opens the PR
+  from `<name>`. The harness branch is never pushed. A review pass pushes with
+  `git push origin HEAD:<branch>`, so its commit reaches the PR's branch whatever the local
+  branch is called.
+- PRs already open from a `claude/…` branch keep it: renaming them would mean a new PR.
 
 ## Testing Decisions
 

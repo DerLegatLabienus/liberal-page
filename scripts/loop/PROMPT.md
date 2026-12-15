@@ -48,7 +48,7 @@ This run happens in a cloud session where GitHub's GraphQL API is blocked. **`gh
 | To do this | Run |
 |---|---|
 | Open a PR | `gh api R/pulls -f title='…' -f head='<branch>' -f base=master -F body=@pr-body.md --jq '.number, .html_url'` |
-| Give the PR's branch its name | `npm run -s loop:branch -- <n>` (add `--dry-run` to only print it) |
+| Name the PR's branch | `npm run -s loop:branch -- "<pr title>"` |
 | Add the `loop` label | `gh api R/issues/<n>/labels -f 'labels[]=loop'` |
 | Assign the developer | `gh api R/issues/<n>/assignees -f 'assignees[]=DerLegatLabienus'` |
 | Request the developer's review | `gh api R/pulls/<n>/requested_reviewers -f 'reviewers[]=DerLegatLabienus'` |
@@ -68,7 +68,8 @@ the **first line** of `comment.md`: nothing above it, and no code fence around t
 
 Write PR bodies and comments to a file first (`pr-body.md`, `comment.md`, both untracked; do not
 commit them) and pass the file with `-F body=@file`, so their text never goes through the shell.
-Push branches with `git push -u origin <branch>`.
+Push a new PR's branch with `git push -u origin HEAD:<name>`, where `<name>` is what
+`loop:branch` printed (build step 7); push a review pass with `git push origin HEAD:<branch>`.
 
 ## Data access
 
@@ -151,8 +152,9 @@ without data, and the tests need none. Never print, echo or inspect `LOOP_DATABA
    `LibPage-NNN` ID in the branch name, even though the issue's title shows one.
    Never base your branch on another open PR's branch.
    If the session has already put you on a branch it named itself (for example
-   `claude/<random-words>`) and will only let you push that one, work and push there: step 7
-   renames it.
+   `claude/<random-words>`), work on it locally but **never push it under that name**: step 7
+   gives the remote branch its proper name. A pushed branch cannot be renamed or deleted from
+   this session, so the first push must already carry the right name.
 
 3. **Implement** the issue and nothing more. Its acceptance criteria say what done means; its
    "Out of scope" section says what to leave alone. For a planned issue, make the commits the
@@ -183,7 +185,12 @@ without data, and the tests need none. Never print, echo or inspect `LOOP_DATABA
      (remove `ready-for-agent`) and flag it (add `needs-info`) with the commands in the table
      above, so the developer decides what happens to the rest.
 
-7. **Open the pull request** against `master`:
+7. **Name and push the branch, then open the pull request** against `master`:
+   - Branch: `npm run -s loop:branch -- "<the PR title below>"` prints `<type>/<number>-slug`,
+     built from the title (with `-2` … when that name is taken). Exit 2 means the title does
+     not have the shape below: fix the title and run it again. Then
+     `git push -u origin HEAD:<name>` and open the PR with `head='<name>'`. If the command
+     fails with exit 1, build the name by hand following step 2 and say so in the report.
    - Title: a conventional-commit subject ending with the issue number in brackets, e.g.
      `fix(auth): use the primary token in AuthControl (#123)`
    - Label: `loop`. If adding the label fails, open the PR without it and say so in the report;
@@ -191,11 +198,6 @@ without data, and the tests need none. Never print, echo or inspect `LOOP_DATABA
    - Assignee and reviewer: the developer, so the PR lands in their queue (commands above).
      GitHub refuses a review request from the PR's own author (HTTP 422); if that happens, keep
      the assignee, skip the reviewer, and say so in the report.
-   - **Branch name:** run `npm run -s loop:branch -- <pr-number>`. If the branch is not already
-     `<type>/<number>-slug`, it renames it to that, built from the PR title, and GitHub moves
-     the PR with it; it prints the branch's name either way. Exit 2 means the PR title does not
-     have the shape above: fix the title (`gh api -X PATCH R/pulls/<n> -f title='…'`) and run it
-     again. Exit 1 (GitHub refused): leave the branch as it is and say so in the report.
    - Body: the `Closes #<number>` or `Refs #<number>` line from step 6, and the issue's title;
      for a planned issue, links to the plan and to the approval (`plan.url`, `approval.url`);
      what you changed and why; **what you verified and
@@ -309,10 +311,8 @@ pass per PR to address what they found; after it, anything still open is the dev
    `git commit --allow-empty -m "chore: no changes from review (review pass)" -m "Loop-Review-Pass: true" -m "Refs: <id>"`,
    so the PR is not picked for a pass again next week.
 
-   **Then name the branch**, after the push and never before it, so the push goes to the
-   branch the PR was on: run `npm run -s loop:branch -- <pr>`. A PR whose branch was never
-   renamed gets its `<type>/<number>-slug` name now; one already named is left as it is. If it
-   exits 1 or 2, leave the branch and say so in the report.
+   Push with `git push origin HEAD:<branch>` (`branch` from the JSON), so the commit lands on
+   the PR's branch whatever the session named your local one.
 6. **Answer the comments: post ONE comment on the PR** (the "Post a comment" command above),
    headed `### loop — review pass`. This comment is your reply to the reviewers. **A fix you
    pushed is not finished until it is answered here**: a reader of the PR must be able to see,

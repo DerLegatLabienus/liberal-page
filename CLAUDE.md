@@ -38,7 +38,7 @@ npm run db:reset         # wipe volume and start fresh (ephemeral)
 npm run -s loop:gate     # run the four gate checks, print one evidence block (exit 0 only if all pass; failing checks' last 20 lines on stderr)
 npm run -s loop:guard -- [--base <ref>] [--plan <plan.md>]  # vs the plan: new packages, cross-area imports, layering, risky areas; always fails on guardrail paths, loop:* scripts, non-registry packages and migrations that don't apply or that drop/rename/retype/delete; exit 0 pass, 1 fail, 2 could not run
 npm run -s loop:proof -- [--base <ref>] [--refactor]  # prove the branch's tests fail on master's source and pass on the branch (refactor: test logic unchanged, suite green on both); exit 0 proved/exempt, 1 otherwise
-npm run -s loop:branch -- <pr> [--dry-run]  # rename a loop PR's harness-named branch (claude/…) to <type>/<issue>-slug from its title; exit 0 renamed/already right, 1 gh failed or no free name, 2 not a loop PR or title lacks "<type>: … (#n)"
+npm run -s loop:branch -- "<pr title>"  # print the branch name a loop PR is pushed under: <type>/<issue>-slug from its title (-2… if taken); exit 0 printed, 1 gh failed or no free name, 2 title lacks "<type>(scope): … (#n)"
 ```
 
 ### Local database

@@ -1,17 +1,16 @@
-// CLI for the loop: gives a loop PR's branch its proper name, `<type>/<number>-slug`, built from
-// the PR's title. The cloud session the loop runs in hands it a branch named by the harness
-// (`claude/<random-words>`), which says nothing about the work and is not recognised as a loop
-// branch. This renames it through GitHub's REST API; GitHub moves the open PR along with it.
-// Usage: npm run -s loop:branch -- <pr-number> [--dry-run]
-// Prints the branch's name after the step (renamed or already right) on stdout.
-// Exit codes: 0 = renamed, or already named right; 1 = gh failed, GitHub refused the rename, or
-//             every free variant of the name is taken;
-//             2 = not applicable (not an open loop PR from this repo, or a title without a
-//             conventional type and a trailing `(#<number>)`).
+// CLI for the loop: prints the branch name a loop PR must be pushed under, `<type>/<number>-slug`,
+// built from the PR title the agent is about to use. The cloud session the loop runs in puts it
+// on a branch of the harness's naming (`claude/<random-words>`), which says nothing about the
+// work and is not recognised as a loop branch. A branch cannot be renamed from there (GitHub's
+// rename endpoint is refused by the session's proxy, and so is deleting a branch), so the name
+// is chosen before the first push: `git push -u origin HEAD:<name>`, then the PR from <name>.
+// Usage: npm run -s loop:branch -- "<pr title>"
+// Prints the name on stdout: the one built from the title, or `-2` … `-9` when that is taken.
+// Exit codes: 0 = printed; 1 = gh failed, or every variant is taken;
+//             2 = the title is not "<type>(<scope>): <subject> (#<issue>)" with an allowed type.
 import { execFileSync } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { isLoopBranch } from './select-item'
 
 const REPO = process.env.LOOP_REPO ?? 'DerLegatLabienus/liberal-page'
 
@@ -27,9 +26,8 @@ const MAX_WORDS = 4
  * The name a loop PR's branch should have, from its title, or null when the title does not
  * have the loop's shape (a conventional type from the allowed list, then a subject, then
  * `(#<number>)`). The slug is the subject's first four meaningful words, ASCII only.
- * A `-blocked` suffix on the current branch is kept: the review pass skips such branches.
  */
-export function loopBranchName(title: string, currentBranch = ''): string | null {
+export function loopBranchName(title: string): string | null {
   const match = TITLE.exec(title)
   if (!match) return null
   const type = match[1].toLowerCase()
@@ -40,9 +38,8 @@ export function loopBranchName(title: string, currentBranch = ''): string | null
     .split(/[^a-z0-9]+/)
     .filter((w) => w !== '' && !FILLER.has(w))
     .slice(0, MAX_WORDS)
-  const blocked = /-blocked$/i.test(currentBranch) ? '-blocked' : ''
   const slug = words.length > 0 ? `-${words.join('-')}` : ''
-  return `${type}/${match[3]}${slug}${blocked}`
+  return `${type}/${match[3]}${slug}`
 }
 
 /** `name`, or `name-2` … `name-9` when an earlier one is taken. Null when all are taken. */
@@ -52,39 +49,6 @@ export function freeName(name: string, exists: (candidate: string) => boolean): 
     if (!exists(candidate)) return candidate
   }
   return null
-}
-
-export interface RestPr {
-  number: number
-  state: string
-  title: string
-  user: { login: string } | null
-  head: { ref: string; repo: { full_name: string } | null }
-  base: { repo: { default_branch: string } }
-}
-
-export type RenamePlan =
-  | { kind: 'keep'; branch: string }
-  | { kind: 'rename'; from: string; to: string }
-  | { kind: 'not-applicable'; reason: string }
-
-/**
- * What to do with a PR's branch, before checking whether the new name is free. Only the loop's
- * own PRs qualify: open, by the owner (the loop posts as the owner), from a branch in this
- * repository, and never the default branch.
- */
-export function planRename(pr: RestPr, repo: string): RenamePlan {
-  const owner = repo.split('/')[0]
-  const branch = pr.head.ref
-  const no = (reason: string): RenamePlan => ({ kind: 'not-applicable', reason: `#${pr.number} ${reason}` })
-  if (pr.state !== 'open') return no('is not open')
-  if (pr.user?.login.toLowerCase() !== owner.toLowerCase()) return no(`was not opened by ${owner}`)
-  if (pr.head.repo?.full_name.toLowerCase() !== repo.toLowerCase()) return no('comes from another repository')
-  if (branch === pr.base.repo.default_branch) return no('comes from the default branch')
-  if (isLoopBranch(branch)) return { kind: 'keep', branch }
-  const to = loopBranchName(pr.title, branch)
-  if (!to) return no(`has a title that is not "<type>(<scope>): <subject> (#<issue>)": ${JSON.stringify(pr.title)}`)
-  return { kind: 'rename', from: branch, to }
 }
 
 function gh(args: string[]): string {
@@ -107,31 +71,13 @@ function branchExists(name: string): boolean {
 class NotApplicable extends Error {}
 
 function main(): void {
-  const args = process.argv.slice(2)
-  const dryRun = args.includes('--dry-run')
-  const number = Number(args.find((a) => !a.startsWith('--'))?.replace(/^#/, ''))
-  if (!Number.isInteger(number) || number <= 0) {
-    throw new NotApplicable('usage: npm run -s loop:branch -- <pr-number> [--dry-run]')
-  }
-
-  const pr = JSON.parse(gh(['api', `repos/${REPO}/pulls/${number}`])) as RestPr
-  const plan = planRename(pr, REPO)
-  if (plan.kind === 'not-applicable') throw new NotApplicable(plan.reason)
-  if (plan.kind === 'keep') {
-    console.log(plan.branch)
-    return
-  }
-  const target = freeName(plan.to, branchExists)
-  if (!target) throw new Error(`${plan.to} and its numbered variants are all taken`)
-
-  if (dryRun) {
-    console.error(`would rename ${plan.from} → ${target}`)
-    console.log(target)
-    return
-  }
-  gh(['api', '-X', 'POST', `repos/${REPO}/branches/${encodeURIComponent(plan.from)}/rename`, '-f', `new_name=${target}`, '--jq', '.name'])
-  console.error(`renamed ${plan.from} → ${target}`)
-  console.log(target)
+  const title = process.argv.slice(2).join(' ').trim()
+  if (!title) throw new NotApplicable('usage: npm run -s loop:branch -- "<pr title>"')
+  const wanted = loopBranchName(title)
+  if (!wanted) throw new NotApplicable(`the title is not "<type>(<scope>): <subject> (#<issue>)": ${JSON.stringify(title)}`)
+  const name = freeName(wanted, branchExists)
+  if (!name) throw new Error(`${wanted} and its numbered variants are all taken`)
+  console.log(name)
 }
 
 // Run only as a script, so the pure functions above can be imported by tests.
