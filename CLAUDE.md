@@ -35,10 +35,7 @@ npm run db:import-mks    # import all current-Knesset MKs as letter_contacts (id
 npm run db:up            # start local Postgres (Docker)
 npm run db:down          # stop local Postgres
 npm run db:reset         # wipe volume and start fresh (ephemeral)
-npm run -s loop:gate     # run the four gate checks, print one evidence block (exit 0 only if all pass; failing checks' last 20 lines on stderr)
-npm run -s loop:guard -- [--base <ref>] [--plan <plan.md>]  # vs the plan: new packages, cross-area imports, layering, risky areas; always fails on guardrail paths, loop:* scripts, non-registry packages and migrations that don't apply or that drop/rename/retype/delete; exit 0 pass, 1 fail, 2 could not run
-                         # loop:gate and loop:guard take --json (the result object as one JSON document) or --pr-body (the block, then that JSON in a collapsed <details>); same exit codes
-npm run -s loop:branch -- "<pr title>"  # print the branch name a loop PR is pushed under: <type>/<issue>-slug from its title (-2… if taken); exit 0 printed, 1 gh failed or no free name, 2 title lacks "<type>(scope): … (#n)"
+npm run -s loop:<name>  # loop tooling (gate, guard, branch, next, issue, sql): usage and exit codes are in each script's header (package.json maps the name to its file)
 ```
 
 ### Local database
@@ -134,6 +131,15 @@ branches, no PRs, no worktrees. A cloud session that was given a branch to devel
 instead; the developer merges it. Never run `superpowers:using-git-worktrees` or
 `superpowers:finishing-a-development-branch` here, even when another skill hands off to them.
 
+**Cloud sessions.** A cloud session starts on a branch the harness names (`claude/…`) and
+pushes only there unless this file says otherwise; this rule says otherwise. Commit on that
+branch as you work. When the change is done, finish it on `master` like any trunk-lane change:
+`git fetch origin master`, then `git checkout -B master origin/master && git merge --no-ff
+<session-branch>`, resolve any conflicts, run the gate on the merged result, and push `master`.
+The tier's auto-push rule is unchanged: trivial/fix and feature changes merge and push without
+asking; a risky change stops and asks first. The session branch stays on GitHub (a cloud session
+cannot delete branches); name it in the report.
+
 **PR lane — unattended work only** (the loop: `npm run loop:next` picks the next issue from the
 backlog, `scripts/loop/PROMPT.md` is its instructions). It only ever opens a pull request or pushes to its
 own PR branch, and never pushes to `master` or merges. Anything larger than `size:S` gets a plan
@@ -190,7 +196,9 @@ named PR reviewers; those belong to the PR lane.
 
 **Real-app check:** a change to a user-visible flow is driven in a browser against `npm run dev`
 before it counts as done; a backend-only change gets a `curl` of the affected route on the running
-server. Report what was actually observed. If the check could not be run, say so and why — never
+server; a loop script that writes to GitHub gets one live call from a cloud session (a
+`--dry-run` proves nothing about permissions), and its throwaway branches are left for the
+developer to delete, since a cloud session cannot. Report what was actually observed. If the check could not be run, say so and why — never
 report a skipped check as passed.
 
 **Auto-push.** Trivial/fix and feature changes: once the steps above pass, **push to `master`

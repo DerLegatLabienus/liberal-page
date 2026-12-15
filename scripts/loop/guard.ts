@@ -16,6 +16,7 @@
 // Prints one evidence block (`<!-- loop:guard -->`) on stdout; `--json` prints the GuardReport
 // object instead, `--pr-body` the block followed by that JSON in a collapsed section. All three
 // are rendered from one GuardReport (see evidence.ts).
+// Exit codes: 0 = pass; 1 = fail; 2 = could not run.
 //
 // WHERE IT RUNS. A branch can edit this file and the `loop:guard` script, so the guard must
 // not be taken from the branch it judges. The loop runs master's copy: for example
