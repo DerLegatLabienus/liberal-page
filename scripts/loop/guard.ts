@@ -14,6 +14,7 @@
 //   - new migrations that drop, rename, change a type or delete data (destructiveStatements),
 //     and edits to a migration already on the base.
 // Prints one evidence block (`<!-- loop:guard -->`) on stdout.
+// Exit codes: 0 = pass; 1 = fail; 2 = could not run.
 //
 // WHERE IT RUNS. A branch can edit this file and the `loop:guard` script, so the guard must
 // not be taken from the branch it judges. The loop runs master's copy: for example

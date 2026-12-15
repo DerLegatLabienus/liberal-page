@@ -45,6 +45,16 @@ This run happens in a cloud session where GitHub's GraphQL API is blocked. **`gh
 `gh repo view` and `gh issue …` do not work here; use only `gh api` (REST) and plain `git`.**
 `R` below stands for `repos/DerLegatLabienus/liberal-page`.
 
+The session's proxy also limits which **writes** reach GitHub (tested 2026-12-15):
+
+| Works | Refused (HTTP 403) |
+|---|---|
+| `git push` to any new or existing branch name | `gh api` under `R/git/refs` (creating a ref) |
+| Opening and editing PRs, comments, labels, assignees, review requests (the table below) | Renaming a branch (`R/branches/<b>/rename`) |
+| | Deleting a branch, by `gh api` or `git push origin :<branch>` |
+
+So a pushed branch keeps its name for good: name it right before the first push (build step 7).
+
 | To do this | Run |
 |---|---|
 | Open a PR | `gh api R/pulls -f title='…' -f head='<branch>' -f base=master -F body=@pr-body.md --jq '.number, .html_url'` |
