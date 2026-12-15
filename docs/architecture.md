@@ -223,6 +223,17 @@ Supported URL parsing currently includes:
 
 The UI mentions `gov.il`, but general `gov.il` parsing is not implemented in the current parser.
 
+## External Data Sources
+
+- **oknesset.org REST API** — bill status, committee sessions (used by the poller and the tracking routes).
+- **Knesset OData API** (`knesset.gov.il/Odata/ParliamentInfo.svc`) — member identity, bill and committee lookup for the comboboxes. URLs use `SiteId`, the OData layer uses the internal `KnsID`; `KNS_MkSiteCode` is the join table between them.
+- **Knesset website API** (`GetParlamentayActivity`) — the MK activity feed, keyed by `knesset_site_id` (an integer, e.g. `1116`).
+- **Main knesset.gov.il site** — bot-protected; scraped only for specific activity endpoints.
+
+Every server-side document fetch in the summarizer goes through the SSRF guard
+(`server/services/url-guard.ts`; limits under **Limits and safeguards**). To allow a legitimate
+document host outside `knesset.gov.il`, extend `ALLOWED_DOC_HOST_SUFFIXES` there.
+
 ## OData Access
 
 All Knesset OData calls go through `server/services/odata.ts` — `odataGet` (single page)
@@ -332,7 +343,16 @@ Phase 2 of the JSON → Postgres migration is complete. All routes, poller, and 
 - **`client.ts`** — driver-selecting factory. Under `NODE_ENV=test` it loads `@electric-sql/pglite` via `createRequire` (so the dev-only dep is never bundled) and returns a `drizzle-orm/pglite` instance. In all other environments it creates a `node-postgres` (`pg`) `Pool` from `DATABASE_URL` and returns a `drizzle-orm/node-postgres` instance — one driver for both local Docker Postgres and Neon (SSL is controlled by the connection string, not the driver).
 - **`migrate.ts`** — runs Drizzle migrations from `server/db/migrations/` on server startup. Idempotent (Drizzle tracks applied migrations in `__drizzle_migrations`). Uses the matching migrator for the active driver (pglite or node-postgres).
 - **`schema/`** — per-domain schema files re-exported from `schema/index.ts`: `config.ts`, `bills.ts`, `committees.ts`, `mks.ts`, `caches.ts`, `annotations.ts`, `tracking.ts`, `auth.ts`, `analytics.ts`, `email.ts`.
-- **`server/repositories/`** — one class per domain. Each repository owns insert, upsert, and read. Reads reassemble normalized rows into typed aggregates (e.g. `MksRepository.getById` joins `mks` + `mk_knesset_terms` + `mk_roles` + `mk_activity` + `mk_votes` and derives `party` and `inactive`).
+- **`server/repositories/`** — one class per domain. Each repository owns insert, upsert, and read. Reads reassemble normalized rows into typed aggregates (e.g. `MksRepository.getById` joins `mks` + `mk_knesset_terms` + `mk_roles` + `mk_activity` + `mk_votes` and derives `party` and `inactive`). The repositories (all Postgres, no JSON files):
+  - `BillsRepository`, `CommitteesRepository`, `MksRepository` — entity tables
+  - `TrackedBillsRepository`, `TrackedCommitteesRepository`, `TrackedMksRepository` — per-user tracking join tables
+  - `UsersRepository` — users (the shared account is id 1)
+  - `MkListRepository` — `knesset_members_cache`, refreshed on stale reads
+  - `CommitteeListRepository` — `knesset_committees_cache`
+  - `MkAnnotationsRepository` — `mk_annotations` (liberal/supporter flags)
+  - `SummariesRepository` — `summaries_cache` (document summaries keyed by MD5)
+  - `FeatureFlagsRepository` — `feature_flags` (flat global flag registry)
+  - `KnessetConfigRepository` — `knesset_config` (current Knesset number)
 
 The migration design spec is in `docs/superpowers/specs/`.
 

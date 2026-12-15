@@ -287,16 +287,9 @@ sanitizing work: `docs/architecture.md` § Backend API. Read it before adding or
 
 ### External data sources
 
-- **oknesset.org REST API** — bill status, committee sessions (used by poller and tracking routes)
-- **Knesset OData API** (`knesset.gov.il/Odata/ParliamentInfo.svc`) — member identity, bill/committee lookup for comboboxes. Uses `SiteId` in URLs but internal `KnsID` in the OData layer; `KNS_MkSiteCode` is the join table.
-- **Knesset website API** (`GetParlamentayActivity`) — MK activity feed. Identified by `knesset_site_id` (integer, e.g. `1116`).
-- **Main knesset.gov.il site** — bot-protected; only scraped for specific activity endpoints.
-
-**SSRF guard:** all server-side document fetches in the summarizer go through
-`server/services/url-guard.ts` — a host allowlist (`*.knesset.gov.il`) plus an `ipaddr.js` check
-that rejects any resolved non-public address, with redirect re-validation, a timeout, and a size
-cap. Extend `ALLOWED_DOC_HOST_SUFFIXES` if a legitimate document host outside `knesset.gov.il` is
-ever needed.
+The Knesset APIs (oknesset, OData, the website feed), their ID mapping (`SiteId` vs `KnsID`) and
+the SSRF guard on document fetches: `docs/architecture.md` § External Data Sources. Read it before
+fetching from a new endpoint or host.
 
 ### Poller
 
@@ -304,16 +297,8 @@ What each cycle does, its interval and its failure backoff: `docs/architecture.m
 
 ### Repositories and caches
 
-`server/repositories/` covers all data access (all Postgres, no JSON files):
-- `BillsRepository`, `CommitteesRepository`, `MksRepository` — entity tables; reads reassemble normalized rows into typed aggregates
-- `TrackedBillsRepository`, `TrackedCommitteesRepository`, `TrackedMksRepository` — per-user tracking join tables
-- `UsersRepository` — shared account (id=1)
-- `MkListRepository` — `knesset_members_cache` table, refreshed on stale reads
-- `CommitteeListRepository` — `knesset_committees_cache` table
-- `MkAnnotationsRepository` — `mk_annotations` table (liberal/supporter flags)
-- `SummariesRepository` — `summaries_cache` table (document summaries keyed by MD5)
-- `FeatureFlagsRepository` — `feature_flags` table (flat global flag registry)
-- `KnessetConfigRepository` — `knesset_config` table (current Knesset number)
+All data access goes through `server/repositories/`, one class per table or cache; the list is in
+`docs/architecture.md` § DB Module.
 
 ### Tests
 
