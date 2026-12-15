@@ -371,12 +371,18 @@ describe('compareRefactorTests', () => {
       const bx = b.replace("import { y } from './y'", "import { y } from './y'\nimport { x } from './other'")
       expect(run(merged(), a, bx)).toEqual(rejected("imports differ from the moved files' (missing `x from tests/other`)"))
     })
-    it('never moves a block with a file-scoped call or a multi-line template literal', () => {
+    it('never moves a block with a file-scoped call or a multi-line literal', () => {
       const mocked = a.replace("\nit('a'", "\nvi.mock('./x')\nit('a'")
       expect(run(merged().replace("  it('a', () => {", "  vi.mock('./x')\n  it('a', () => {"), mocked))
         .toContain('`tests/a.test.ts`: test file deleted')
       const tpl = a.replace('toBe(1)', 'toBe(`1\n2`)')
       expect(run(merged().replace('toBe(1)', 'toBe(`1\n  2`)'), tpl)).toContain('`tests/a.test.ts`: test file deleted')
+      // A backtick inside a quoted string must not hide the template literal next to it.
+      const hidden = a.replace('toBe(1)', "not.toBe('`' + `1\n2` + '`')")
+      expect(run(merged().replace('toBe(1)', "not.toBe('`' + `1\n  2` + '`')"), hidden)).toContain('`tests/a.test.ts`: test file deleted')
+      // A one-line template literal is fine.
+      const oneLine = a.replace('toBe(1)', 'toBe(`1`)')
+      expect(run(merged().replace('toBe(1)', 'toBe(`1`)'), oneLine)).toEqual([])
     })
     it('matches each copy once: two deleted files with one body need two copies', () => {
       expect(compareRefactorTests([

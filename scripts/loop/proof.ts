@@ -30,7 +30,8 @@
 //   by one indent, each file in its own `describe('x', () => {` / `})`, and nothing else in that
 //   file but those wrappers and exactly the moved files' imports, same names from the same
 //   modules (see movedTestFiles). A block holding a file-scoped call (vi.mock, vi.hoisted) or a
-//   multi-line template literal cannot move. Git may report such a move as a rename; a renamed
+//   multi-line string or template literal cannot move. Not proved: that the moved blocks leave
+//   each other alone; files are isolated, describe blocks are not (see movedTestFiles). Git may report such a move as a rename; a renamed
 //   test file whose logic changed is split into a deletion and a new file before this check. Any change to test infrastructure fails: non-test files under tests/,
 //   vitest.config.ts, src/test-setup.ts, src/__mocks__/** and any *.snap.
 // - An explicit `--base` is reduced to its merge base with HEAD (see resolveBase), so the checkout,
@@ -52,6 +53,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import ts from 'typescript'
 import { changedPaths, formatEvidenceBlock, resolveBase, treeState } from './evidence.js'
 
 // ---------------------------------------------------------------------------------------------
@@ -341,8 +343,25 @@ const WRAPPER_CLOSE = /^(\s*)\}\)\s*;?$/
 /** Calls whose effect is the whole file, so a block holding one cannot move into another file. */
 const FILE_SCOPED = /\bvi\.(mock|doMock|unmock|doUnmock|hoisted)\b/
 
-/** True when a line opens or closes a template literal (an odd number of unescaped backticks). */
-const spansTemplate = (line: string) => (line.match(/(?<!\\)`/g)?.length ?? 0) % 2 === 1
+/**
+ * True when a string or template literal in `text` spans lines: indenting the file's body would
+ * change that literal's value, so its tests cannot move. Parsed, so a backtick inside a quoted
+ * string or a comment is not mistaken for a template.
+ */
+function hasMultiLineLiteral(text: string, file: string): boolean {
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false, file.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
+  let found = false
+  const visit = (n: ts.Node): void => {
+    if (found) return
+    if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n) || ts.isTemplateExpression(n)) {
+      const start = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line
+      if (start !== sf.getLineAndCharacterOfPosition(n.getEnd()).line) { found = true; return }
+    }
+    ts.forEachChild(n, visit)
+  }
+  visit(sf)
+  return found
+}
 
 /** A module path as one name for every file: relative paths resolved from `file`, extension dropped. */
 function resolveModule(spec: string, file: string): string {
@@ -402,6 +421,12 @@ function placeBlock(t: Receiver, block: string[]): boolean {
  * with a file-scoped call (`vi.mock`, `vi.hoisted`, ...) or a multi-line template literal (an
  * indent would change its text) never moves, and a receiving file that breaks any rule moves
  * nothing.
+ *
+ * Not proved: that the moved blocks do not affect each other. Vitest isolates files, not
+ * describe blocks, so state that one block's existing code leaves behind (a stubbed global, an env
+ * var, fake timers) reaches the blocks after it in the merged file. The code is the author's own,
+ * unchanged, so this cannot add a weakened check, but it can hide a regression; the evidence line
+ * says so, and the reviewer judges it.
  */
 export function movedTestFiles(entries: RefactorTestEntry[]): { moved: Map<string, string>; problems: string[] } {
   const moved = new Map<string, string>()
@@ -416,7 +441,7 @@ export function movedTestFiles(entries: RefactorTestEntry[]): { moved: Map<strin
   for (const e of entries) {
     if (e.headText !== null || e.baseText === null) continue
     const body = splitImports(normaliseTestText(e.baseText)).body
-    if (body.length === 0 || body.some((l) => FILE_SCOPED.test(l) || spansTemplate(l))) continue
+    if (body.length === 0 || body.some((l) => FILE_SCOPED.test(l)) || hasMultiLineLiteral(e.baseText, e.path)) continue
     importsOf.set(e.path, importPairs(e.baseText, e.path))
     const t = targets.find((x) => placeBlock(x, body))
     if (!t) continue
@@ -720,7 +745,7 @@ async function prove(repo: string, args: Args, scratch: Scratch): Promise<{ verd
       .filter((e) => e.headText !== null && e.baseText !== null && !flagged.has(e.path))
       .map((e) => ({ path: e.path, note: 'test logic unchanged' }))
     for (const [from, to] of movedTestFiles(split).moved) {
-      files.push({ path: from, note: `tests moved unchanged into \`${to}\`` })
+      files.push({ path: from, note: `tests moved unchanged into \`${to}\`, sharing its module scope` })
     }
     if (problems.length > 0) {
       return finish({ files, problems, reason: refactorVerdict(problems, null, null).reason }, false)
