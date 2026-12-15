@@ -312,6 +312,22 @@ PR body. The reviewers check the tests as part of the diff.
 **`loop:guard`** checks the diff against the rules for risky work and new dependencies (next
 section). It runs on every build, risky or not.
 
+**Structured results** (#56, 2026-12-15). Each command builds one typed result object first:
+`schemaVersion` (1), `command`, `verdict`, `commit`, `dirty`, `base` where it applies, then its own
+fields. `loop:gate` adds `checks[]` (`name`, `cmd`, `verdict`, `exitCode`, `outcome`, and a
+`summary` with the telling line and the counts parsed from it: tests passed, failed, skipped;
+lint errors and warnings; TypeScript errors). `loop:guard` adds `scan`, `plan` and one array per
+check (`packagesAdded`, `crossAreaImports`, `layeringViolations`, `riskyAreas`,
+`guardrailPaths`, `migrations`, `destructive`), each finding as typed fields plus its status;
+a section can mix kinds (`riskyAreas` holds unclear plan items too), so readers check `kind`.
+The Markdown block, `--json` (that object, one JSON document) and `--pr-body` (the block, then
+the JSON in a collapsed `<details>`) are all rendered from the object, so they cannot disagree;
+`readGateResult()` and `readGuardReport()` read the typed object back out of a PR body (the last
+one there, through `findEvidenceJson()` in `scripts/loop/evidence.ts`). The
+marker, the verdict line and the exit codes did not change. Nothing calls the JSON yet: no loop run passes
+`--pr-body`, and only the tests call the readers. They wait for #45, which wires the blocks
+into the loop's PR bodies (`PROMPT.md`).
+
 A prototype of the first two was built and discarded on 2026-10-10. The proof worked end to end
 in a throwaway copy of the repo: a real fix was reported as proved (1 failed and 2 passed on
 `master`'s source, 3 passed on the branch), a test that passes either way as not proved, and a

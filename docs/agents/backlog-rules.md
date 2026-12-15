@@ -108,6 +108,9 @@ built.
   session puts the loop on a branch of its own naming (`claude/…`); the loop never pushes that
   name. `npm run loop:branch -- "<title>"` gives the name from the PR title, and the first push
   goes straight to it (`git push -u origin HEAD:<name>`).
+- Every PR and its issue link both ways (the hard rule in `CLAUDE.md`, "Link every pull request
+  and its issue both ways"): the PR body names the issue, and once the PR is open the loop posts
+  one `### loop — pull request` comment on the issue that links it.
 - When blocked it posts one `### loop — blocked` comment and swaps `ready-for-agent` for
   `needs-info`. To retry, answer in a comment, put `ready-for-agent` back and remove
   `needs-info`.

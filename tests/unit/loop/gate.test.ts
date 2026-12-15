@@ -7,12 +7,19 @@ import {
   failureTail,
   flattenLine,
   gateVerdict,
+  checkEntry,
+  gateResult,
   main,
+  parseGateArgs,
+  readGateResult,
+  parseSummary,
+  renderCheckLine,
+  renderGateBlock,
   tellingLine,
   tscNote,
   type CheckResult,
 } from '../../../scripts/loop/gate'
-import { findEvidenceBlock } from '../../../scripts/loop/evidence'
+import { findEvidenceBlock, findEvidenceJson } from '../../../scripts/loop/evidence'
 
 const NPM_TRAILER = [
   'npm error Lifecycle script `lint` failed with error:',
@@ -328,5 +335,122 @@ describe('main', () => {
     })
     expect(code).toBe(2)
     expect(err.join('\n')).toContain('could not read the commit')
+  })
+})
+
+describe('result object', () => {
+  const pass = (name: CheckResult['name'], display: string, output: string): CheckResult => ({ name, display, exitCode: 0, output })
+  const passing: CheckResult[] = [
+    pass('test', 'npm test', ' Test Files  3 passed (3)\n      Tests  1309 passed | 5 skipped (1314)\n'),
+    { ...pass('tsc', 'npx tsc --noEmit', ''), note: TSC_NO_FILES_NOTE },
+    pass('lint', 'npm run lint', ''),
+    pass('build', 'npm run build', '✓ built in 5.21s\n'),
+  ]
+  const failing: CheckResult[] = [
+    { name: 'test', display: 'npm test', exitCode: 1, output: 'Tests  3 failed | 1200 passed (1203)\nErrors  1 error\n' },
+    { name: 'tsc', display: 'npx tsc --noEmit', exitCode: 2, output: 'a.ts(1,1): error TS1: x\nb.ts(1,1): error TS2: y\n' },
+    { name: 'lint', display: 'npm run lint', exitCode: 1, output: '✖ 5 problems (3 errors, 2 warnings)\n' },
+    { name: 'build', display: 'npm run build', exitCode: null, output: '', error: 'spawn ETIMEDOUT', signal: 'SIGTERM', timedOut: true },
+  ]
+  const tree = { commit: 'abc1234', dirty: false }
+
+  it('is the block\'s source: the Markdown block renders from it, for a pass and a fail', () => {
+    for (const results of [passing, failing]) {
+      const result = gateResult(results, tree)
+      expect(renderGateBlock(result)).toBe(buildGateBlock(results, tree))
+      expect(result.checks.map(renderCheckLine)).toEqual(results.map(checkLine))
+      // The JSON form says the same thing as the block.
+      const parsed = JSON.parse(JSON.stringify(result))
+      expect(parsed.verdict).toBe(results === passing ? 'pass' : 'fail')
+      expect(renderGateBlock(parsed)).toBe(buildGateBlock(results, tree))
+    }
+  })
+
+  it('carries the common fields and one typed entry per check, with parsed counts', () => {
+    const result = gateResult(passing, tree)
+    expect(result).toMatchObject({ schemaVersion: 1, command: 'gate', verdict: 'pass', commit: 'abc1234', dirty: false })
+    expect(result).not.toHaveProperty('base')
+    expect(result.checks).toEqual([
+      { name: 'test', cmd: 'npm test', verdict: 'pass', exitCode: 0, outcome: 'exited',
+        summary: { text: 'Tests 1309 passed | 5 skipped (1314)', tests: { passed: 1309, failed: 0, skipped: 5, todo: 0, total: 1314 } } },
+      { name: 'tsc', cmd: 'npx tsc --noEmit', verdict: 'pass', exitCode: 0, outcome: 'exited',
+        summary: { text: 'no errors', errors: 0 }, note: TSC_NO_FILES_NOTE },
+      { name: 'lint', cmd: 'npm run lint', verdict: 'pass', exitCode: 0, outcome: 'exited',
+        summary: { text: 'no problems', lint: { problems: 0, errors: 0, warnings: 0 } } },
+      { name: 'build', cmd: 'npm run build', verdict: 'pass', exitCode: 0, outcome: 'exited', summary: { text: '✓ built in 5.21s' } },
+    ])
+  })
+
+  it('records failures: counts where printed, and how a check that did not finish ended', () => {
+    const [test, tsc, lint, build] = gateResult(failing, tree).checks
+    expect(test.summary.tests).toEqual({ passed: 1200, failed: 3, skipped: 0, todo: 0, total: 1203 })
+    expect(tsc).toMatchObject({ verdict: 'fail', exitCode: 2, summary: { errors: 2 } })
+    expect(lint.summary.lint).toEqual({ problems: 5, errors: 3, warnings: 2 })
+    expect(build).toMatchObject({ verdict: 'fail', exitCode: null, outcome: 'timed-out', summary: { text: 'timed out after 20 min' } })
+    expect(checkEntry({ name: 'lint', display: 'npm run lint', exitCode: null, output: '', error: 'spawn sh ENOENT' }).outcome).toBe('could-not-run')
+    expect(checkEntry({ name: 'lint', display: 'npm run lint', exitCode: null, output: '', signal: 'SIGKILL' }).outcome).toBe('killed')
+  })
+
+  it('fails a check that did not finish even when its exit status reads 0', () => {
+    const entry = checkEntry({ name: 'lint', display: 'npm run lint', exitCode: 0, output: '', error: 'odd' })
+    expect(entry).toMatchObject({ verdict: 'fail', outcome: 'could-not-run' })
+    expect(renderCheckLine(entry)).toContain(': FAIL — ')
+  })
+
+  it('reads its typed object back out of a PR body, and nothing that lacks checks', () => {
+    const out: string[] = []
+    main({
+      run: (check) => ({ name: check.name, display: check.display, exitCode: 0, output: '' }),
+      tree: () => ({ commit: 'abc1234', dirty: false }), readTsconfig: () => null, stderr: () => {}, stdout: (s) => out.push(s),
+    }, ['--pr-body'])
+    expect(readGateResult(out.join(''))?.checks).toHaveLength(4)
+    expect(readGateResult('<summary>loop:gate JSON</summary>\n\n```json\n{"command":"gate","schemaVersion":1}\n```')).toBeNull()
+  })
+
+  it('parses no counts from a line that has none', () => {
+    expect(parseSummary('test', 'Error: Cannot find module vitest')).toEqual({})
+    expect(parseSummary('tsc', 'error: tsconfig.json not found')).toEqual({})
+    expect(parseSummary('build', "2 errors; first: a.ts(1,1): error TS1: x")).toEqual({ errors: 2 })
+    expect(parseSummary('build', 'Killed')).toEqual({})
+  })
+})
+
+describe('main: output modes', () => {
+  const deps = (out: string[], err: string[] = []) => ({
+    run: (check: { name: CheckResult['name']; display: string }): CheckResult =>
+      ({ name: check.name, display: check.display, exitCode: check.name === 'lint' ? 1 : 0, output: '' }),
+    tree: () => ({ commit: 'abc1234', dirty: true }),
+    readTsconfig: () => null,
+    stderr: (s: string) => err.push(s),
+    stdout: (s: string) => out.push(s),
+  })
+
+  it('--json prints one JSON document and nothing else, with the same exit code', () => {
+    const out: string[] = []
+    expect(main(deps(out), ['--json'])).toBe(1)
+    const parsed = JSON.parse(out.join(''))
+    expect(parsed).toMatchObject({ schemaVersion: 1, command: 'gate', verdict: 'fail', commit: 'abc1234', dirty: true })
+    expect(parsed.checks.map((c: { verdict: string }) => c.verdict)).toEqual(['pass', 'pass', 'fail', 'pass'])
+  })
+
+  it('--pr-body prints the block followed by the JSON, and the two agree', () => {
+    const out: string[] = []
+    const md: string[] = []
+    expect(main(deps(out), ['--pr-body'])).toBe(1)
+    main(deps(md), [])
+    const body = out.join('')
+    expect(findEvidenceBlock(body, 'gate')).toBe(md.join('').trimEnd())
+    expect(renderGateBlock(findEvidenceJson(body, 'gate') as never)).toBe(md.join('').trimEnd())
+  })
+
+  it('rejects an unknown argument or two modes with exit 2, before running anything', () => {
+    for (const argv of [['--verbose'], ['--json', '--pr-body']]) {
+      const err: string[] = []
+      const code = main({ ...deps([], err), run: () => { throw new Error('should not run') } }, argv)
+      expect(code).toBe(2)
+      expect(err.join('\n')).toContain('usage: npm run -s loop:gate')
+    }
+    expect(parseGateArgs([])).toBe('markdown')
+    expect(parseGateArgs(['--json'])).toBe('json')
   })
 })

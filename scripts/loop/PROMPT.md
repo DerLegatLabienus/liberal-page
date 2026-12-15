@@ -233,6 +233,11 @@ without data, and the tests need none. Never print, echo or inspect `LOOP_DATABA
      lines, any manual check); "Overlaps" if step 4 found any; and
      anything you could **not** verify, stated plainly. Never describe a check you did not run as
      passed.
+   - **Link the PR from the issue — required.** Once the PR is open, post one comment on the
+     issue ("Post a comment" above) whose first line is `### loop — pull request`, followed by
+     the PR's URL and its `Closes #<number>` or `Refs #<number>` line. The PR body already names
+     the issue, so the two now point at each other. If posting fails, say so in the report: a PR
+     the issue does not link to is not finished.
 
 8. **Stop.** In this run, do not respond to review comments, do not push follow-up commits, and
    do not start a second issue. Reviewer findings on this PR are handled by a later run, as a

@@ -1,5 +1,5 @@
 // CLI for the unattended loop: check a branch against its plan and the rules for risky work.
-// Usage: npm run -s loop:guard -- [--base <ref>] [--plan <plan.md>]
+// Usage: npm run -s loop:guard -- [--base <ref>] [--plan <plan.md>] [--json | --pr-body]
 //
 // Compares the base (the merge base with origin/master or master, or --base) with HEAD. Both
 // trees are read from git objects; nothing is checked out and the working tree is never read.
@@ -13,7 +13,9 @@
 //   - HEAD's migrations applied to a fresh in-memory pglite database,
 //   - new migrations that drop, rename, change a type or delete data (destructiveStatements),
 //     and edits to a migration already on the base.
-// Prints one evidence block (`<!-- loop:guard -->`) on stdout.
+// Prints one evidence block (`<!-- loop:guard -->`) on stdout; `--json` prints the GuardReport
+// object instead, `--pr-body` the block followed by that JSON in a collapsed section. All three
+// are rendered from one GuardReport (see evidence.ts).
 // Exit codes: 0 = pass; 1 = fail; 2 = could not run.
 //
 // WHERE IT RUNS. A branch can edit this file and the `loop:guard` script, so the guard must
@@ -68,7 +70,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { formatEvidenceBlock, resolveBase, treeState, type Verdict } from './evidence.js'
+import {
+  EVIDENCE_SCHEMA_VERSION, findEvidenceJson, formatEvidenceBlock, outputModeFlag, renderEvidence, resolveBase, treeState,
+  type EvidenceResult, type OutputMode, type Verdict,
+} from './evidence.js'
 
 // ---------------------------------------------------------------------------------------------
 // Import scan
@@ -807,15 +812,70 @@ export interface GuardContext {
 
 export type FindingStatus = 'ok' | 'undeclared' | 'unclear' | 'violation' | 'exception'
 
+/** What a finding is about, as typed fields: the JSON carries these, the block prints describeFinding(). */
+export type FindingDetail =
+  | { kind: 'package'; name: string; version: string; list: DependencyList; nonRegistry: boolean }
+  | { kind: 'import'; from: string; to: string; edge: { fromArea: string; toArea: string } }
+  | { kind: 'layering'; from: string; to: string; rule: string }
+  | { kind: 'risky-area'; area: RiskyArea; paths: string[] }
+  | { kind: 'risky-unclear'; item: string }
+  | { kind: 'guardrail-path'; path: string }
+  | { kind: 'loop-script'; script: string }
+  | { kind: 'journal-outside'; tag: string }
+  | { kind: 'unjournaled'; file: string }
+  | { kind: 'migrations-applied'; applied: number; total: number }
+  | { kind: 'migrations-failed'; error: string }
+  | { kind: 'destructive'; file: string; statement: string; reason: string }
+  | { kind: 'migration-edited'; file: string }
+
+const tick = (s: string) => `\`${s}\``
+
+/** A finding as the block prints it, without its status. The one place that wording lives. */
+export function describeFinding(d: FindingDetail): string {
+  switch (d.kind) {
+    case 'package': {
+      const shown = `${tick(`${d.name}@${d.version}`)} (${d.list})`
+      return d.nonRegistry ? `${shown} [installed from outside the npm registry]` : shown
+    }
+    case 'import': return `${tick(d.from)} → ${tick(d.to)} (${d.edge.fromArea} → ${d.edge.toArea})`
+    case 'layering': return `${tick(d.from)} → ${tick(d.to)} [${d.rule}]`
+    case 'risky-area': {
+      const shown = d.paths.slice(0, 3).map(tick).join(', ') + (d.paths.length > 3 ? `, +${d.paths.length - 3} more` : '')
+      return `${d.area} (${d.paths.length} path(s): ${shown})`
+    }
+    case 'risky-unclear': return `plan item "${d.item}" is not an area name or none`
+    case 'guardrail-path': return tick(d.path)
+    case 'loop-script': return `package.json scripts ${tick(d.script)}`
+    case 'journal-outside': return `journal tag ${tick(d.tag)} points outside ${MIGRATIONS_DIR}/`
+    case 'unjournaled': return `${tick(d.file)} is not in meta/_journal.json, so it is never applied`
+    case 'migrations-applied': return `${d.applied} of ${d.total} migration(s) applied to a fresh in-memory database`
+    case 'migrations-failed': return `failed on a fresh in-memory database: ${d.error}`
+    case 'destructive': return `${tick(d.file)}: ${tick(d.statement.replace(/`/g, "'"))} [${d.reason}]`
+    case 'migration-edited': return `${tick(d.file)} [a migration already on the base was edited]`
+  }
+}
+
 export interface Finding {
   check: string
-  /** The finding as printed, without its status. */
+  /** The finding as printed, without its status: describeFinding(detail). */
   subject: string
   status: FindingStatus
+  detail: FindingDetail
 }
+
+function finding(check: string, detail: FindingDetail, status: FindingStatus): Finding {
+  return { check, subject: describeFinding(detail), status, detail }
+}
+
+/** The GuardReport field that holds a check's findings. */
+export type GuardSection =
+  | 'packagesAdded' | 'crossAreaImports' | 'layeringViolations' | 'riskyAreas' | 'guardrailPaths'
+  | 'migrations' | 'destructive'
 
 export interface Check {
   name: string
+  /** The GuardReport field its findings go in. */
+  section: GuardSection
   /** The block's line for this check, followed by `: <count>` or `: none`. */
   heading: string
   /** Print the heading without a count (the findings are a result, not a list of things found). */
@@ -823,43 +883,44 @@ export interface Check {
   run: (ctx: GuardContext) => Finding[]
 }
 
-const showEdge = (e: Edge) => `\`${e.fromFile}\` → \`${e.toFile}\``
-const showPackage = (p: AddedPackage) => `\`${p.name}@${p.version}\` (${p.list})`
+const packageDetail = (p: AddedPackage, nonRegistry: boolean): FindingDetail =>
+  ({ kind: 'package', name: p.name, version: p.version, list: p.list, nonRegistry })
 
 export const CHECKS: readonly Check[] = [
   {
     name: 'packages',
+    section: 'packagesAdded',
     heading: 'packages added',
     run: (ctx) => [
-      ...ctx.addedPackages.map((p): Finding => ({
-        check: 'packages', subject: showPackage(p), status: packageDeclared(p.name, ctx.plan) ? 'ok' : 'undeclared',
-      })),
-      ...ctx.nonRegistry.map((p): Finding => ({
-        check: 'packages', subject: `${showPackage(p)} [installed from outside the npm registry]`, status: 'violation',
-      })),
+      ...ctx.addedPackages.map((p) =>
+        finding('packages', packageDetail(p, false), packageDeclared(p.name, ctx.plan) ? 'ok' : 'undeclared')),
+      ...ctx.nonRegistry.map((p) => finding('packages', packageDetail(p, true), 'violation')),
     ],
   },
   {
     name: 'imports',
+    section: 'crossAreaImports',
     heading: 'new cross-area imports',
-    run: (ctx) => ctx.newEdges.map((e) => ({
-      check: 'imports',
-      subject: `${showEdge(e)} (${e.fromArea} → ${e.toArea})`,
-      status: edgeDeclaration(e, ctx.plan).declared ? 'ok' : 'undeclared',
-    })),
+    run: (ctx) => ctx.newEdges.map((e) => finding(
+      'imports',
+      { kind: 'import', from: e.fromFile, to: e.toFile, edge: { fromArea: e.fromArea, toArea: e.toArea } },
+      edgeDeclaration(e, ctx.plan).declared ? 'ok' : 'undeclared',
+    )),
   },
   {
     name: 'layering',
+    section: 'layeringViolations',
     heading: 'layering violations',
     run: (ctx) => ctx.newEdges.flatMap((e) => {
       const rule = layeringViolation(e)
       if (!rule) return []
       const status: FindingStatus = edgeDeclaration(e, ctx.plan).exception ? 'exception' : 'violation'
-      return [{ check: 'layering', subject: `${showEdge(e)} [${rule}]`, status }]
+      return [finding('layering', { kind: 'layering', from: e.fromFile, to: e.toFile, rule }, status)]
     }),
   },
   {
     name: 'risky-areas',
+    section: 'riskyAreas',
     heading: 'risky areas touched',
     run: (ctx) => [
       ...RISKY_AREAS.flatMap(({ area }): Finding[] => {
@@ -868,61 +929,52 @@ export const CHECKS: readonly Check[] = [
           ...ctx.extraRisky.filter((r) => r.area === area).map((r) => r.path),
         ])]
         if (paths.length === 0) return []
-        const shown = paths.slice(0, 3).map((p) => `\`${p}\``).join(', ') + (paths.length > 3 ? `, +${paths.length - 3} more` : '')
         const status: FindingStatus = ctx.riskyDeclared.includes(area) ? 'ok' : 'undeclared'
-        return [{ check: 'risky-areas', subject: `${area} (${paths.length} path(s): ${shown})`, status }]
+        return [finding('risky-areas', { kind: 'risky-area', area, paths }, status)]
       }),
-      ...ctx.riskyUnclear.map((item): Finding => ({
-        check: 'risky-areas', subject: `plan item "${item}" is not an area name or none`, status: 'unclear',
-      })),
+      ...ctx.riskyUnclear.map((item) => finding('risky-areas', { kind: 'risky-unclear', item }, 'unclear')),
     ],
   },
   {
     name: 'guardrails',
+    section: 'guardrailPaths',
     heading: 'guardrail paths changed',
     run: (ctx) => [
-      ...ctx.changedPaths.filter(isGuardrailPath).map((p): Finding => ({ check: 'guardrails', subject: `\`${p}\``, status: 'violation' })),
-      ...ctx.loopScriptChanges.map((s): Finding => ({ check: 'guardrails', subject: `package.json scripts \`${s}\``, status: 'violation' })),
+      ...ctx.changedPaths.filter(isGuardrailPath).map((p) => finding('guardrails', { kind: 'guardrail-path', path: p }, 'violation')),
+      ...ctx.loopScriptChanges.map((script) => finding('guardrails', { kind: 'loop-script', script }, 'violation')),
     ],
   },
   {
     name: 'migrations-apply',
+    section: 'migrations',
     heading: 'migrations apply',
     countless: true,
     run: (ctx) => {
       const found: Finding[] = [
-        ...ctx.journalOutside.map((t): Finding => ({
-          check: 'migrations-apply', subject: `journal tag \`${t}\` points outside ${MIGRATIONS_DIR}/`, status: 'violation',
-        })),
-        ...ctx.migrations.unjournaled.map((f): Finding => ({
-          check: 'migrations-apply', subject: `\`${f}\` is not in meta/_journal.json, so it is never applied`, status: 'violation',
-        })),
+        ...ctx.journalOutside.map((tag) => finding('migrations-apply', { kind: 'journal-outside', tag }, 'violation')),
+        ...ctx.migrations.unjournaled.map((file) => finding('migrations-apply', { kind: 'unjournaled', file }, 'violation')),
       ]
       const run = ctx.migrationRun
       if (run?.ok) {
-        found.push({
-          check: 'migrations-apply',
-          subject: `${run.applied} of ${run.total} migration(s) applied to a fresh in-memory database`,
-          status: run.applied === run.total ? 'ok' : 'violation',
-        })
+        found.push(finding(
+          'migrations-apply',
+          { kind: 'migrations-applied', applied: run.applied, total: run.total },
+          run.applied === run.total ? 'ok' : 'violation',
+        ))
       } else if (run) {
-        found.push({ check: 'migrations-apply', subject: `failed on a fresh in-memory database: ${run.error}`, status: 'violation' })
+        found.push(finding('migrations-apply', { kind: 'migrations-failed', error: run.error }, 'violation'))
       }
       return found
     },
   },
   {
     name: 'schema-adds',
+    section: 'destructive',
     heading: 'destructive migration statements',
     run: (ctx) => [
-      ...ctx.migrations.added.flatMap(({ file, sql }) => destructiveStatements(sql).map((d): Finding => ({
-        check: 'schema-adds',
-        subject: `\`${file}\`: \`${d.statement.replace(/`/g, "'")}\` [${d.reason}]`,
-        status: 'violation',
-      }))),
-      ...ctx.migrations.edited.map((file): Finding => ({
-        check: 'schema-adds', subject: `\`${file}\` [a migration already on the base was edited]`, status: 'violation',
-      })),
+      ...ctx.migrations.added.flatMap(({ file, sql }) => destructiveStatements(sql).map((d) =>
+        finding('schema-adds', { kind: 'destructive', file, statement: d.statement, reason: d.reason }, 'violation'))),
+      ...ctx.migrations.edited.map((file) => finding('schema-adds', { kind: 'migration-edited', file }, 'violation')),
     ],
   },
 ]
@@ -949,24 +1001,93 @@ export interface ScanStats {
   planRisky?: RiskyArea[]
 }
 
-/** The block's own lines: the scan, then one heading per check with its marked findings. */
-export function guardLines(result: GuardResult, stats: ScanStats, checks: readonly Check[] = CHECKS): string[] {
-  const plan = stats.planFile
-    ? `\`${stats.planFile}\`; risky areas named: ${stats.planRisky?.length ? stats.planRisky.join(', ') : 'none'}; ` +
-      `new dependencies: ${stats.planItems ? `${stats.planItems} item(s)` : 'none'}`
+/** One finding in the GuardReport: its typed fields and its status. */
+export type GuardEntry = FindingDetail & { status: FindingStatus }
+
+/**
+ * `loop:guard`'s result object: every output form is rendered from this. Each section holds the
+ * findings of one check, in the block's order, so a section can mix kinds: read `kind` before
+ * the other fields. `riskyAreas` holds `risky-area` and `risky-unclear`, `guardrailPaths` holds
+ * `guardrail-path` and `loop-script`, `migrations` and `destructive` several kinds each. A
+ * package added from outside the npm registry appears twice in `packagesAdded`: once as added
+ * (`nonRegistry: false`, ok or undeclared) and once as the violation (`nonRegistry: true`).
+ */
+export interface GuardReport extends EvidenceResult, Record<GuardSection, GuardEntry[]> {
+  command: 'guard'
+  /** The merge base compared against (full SHA). */
+  base: string
+  scan: {
+    files: { base: number; head: number }
+    crossAreaImports: { base: number; head: number }
+  }
+  /** The plan given with --plan, or null when none was. */
+  plan: { file: string; items: number; riskyAreas: RiskyArea[] } | null
+}
+
+/** The guard's result object from a PR body (see findEvidenceJson), or null. */
+export function readGuardReport(text: string): GuardReport | null {
+  const found = findEvidenceJson(text, 'guard') as Partial<GuardReport> | null
+  if (!found || typeof found.base !== 'string' || typeof found.scan !== 'object' || found.scan === null) return null
+  const sections: GuardSection[] = ['packagesAdded', 'crossAreaImports', 'layeringViolations', 'riskyAreas', 'guardrailPaths', 'migrations', 'destructive']
+  return sections.every((key) => Array.isArray(found[key])) ? (found as GuardReport) : null
+}
+
+/** The guard's result object, from which every output form is rendered. */
+export function guardReport(
+  result: GuardResult, stats: ScanStats, tree: { commit: string; dirty: boolean }, checks: readonly Check[] = CHECKS,
+): GuardReport {
+  const sections = Object.fromEntries(
+    (['packagesAdded', 'crossAreaImports', 'layeringViolations', 'riskyAreas', 'guardrailPaths', 'migrations', 'destructive'] as const)
+      .map((key) => [key, [] as GuardEntry[]]),
+  ) as Record<GuardSection, GuardEntry[]>
+  for (const check of checks) {
+    for (const f of result.findings) if (f.check === check.name) sections[check.section].push({ ...f.detail, status: f.status })
+  }
+  return {
+    schemaVersion: EVIDENCE_SCHEMA_VERSION,
+    command: 'guard',
+    verdict: result.verdict,
+    commit: tree.commit,
+    dirty: tree.dirty,
+    base: stats.base,
+    scan: { files: { ...stats.scanned }, crossAreaImports: { ...stats.edges } },
+    plan: stats.planFile
+      ? { file: stats.planFile, items: stats.planItems ?? 0, riskyAreas: [...(stats.planRisky ?? [])] }
+      : null,
+    ...sections,
+  }
+}
+
+/** The block's own lines, rendered from the report only: the scan, then one heading per check. */
+export function renderGuardLines(report: GuardReport, checks: readonly Check[] = CHECKS): string[] {
+  const plan = report.plan
+    ? `${tick(report.plan.file)}; risky areas named: ${report.plan.riskyAreas.length ? report.plan.riskyAreas.join(', ') : 'none'}; ` +
+      `new dependencies: ${report.plan.items ? `${report.plan.items} item(s)` : 'none'}`
     : 'none given, nothing declared'
   const lines = [
-    `- base: \`${stats.base.slice(0, 7)}\`; files scanned: ${stats.scanned.base} on base, ${stats.scanned.head} on HEAD; ` +
-      `cross-area imports: ${stats.edges.base} on base, ${stats.edges.head} on HEAD`,
+    `- base: ${tick(report.base.slice(0, 7))}; files scanned: ${report.scan.files.base} on base, ${report.scan.files.head} on HEAD; ` +
+      `cross-area imports: ${report.scan.crossAreaImports.base} on base, ${report.scan.crossAreaImports.head} on HEAD`,
     `- plan: ${plan}`,
   ]
   for (const check of checks) {
-    const found = result.findings.filter((f) => f.check === check.name)
+    const found = report[check.section]
     if (check.countless) lines.push(found.length === 0 ? `- ${check.heading}: not run` : `- ${check.heading}:`)
     else lines.push(`- ${check.heading}: ${found.length === 0 ? 'none' : found.length}`)
-    for (const f of found) lines.push(`  - ${f.subject}: ${f.status}`)
+    for (const f of found) lines.push(`  - ${describeFinding(f)}: ${f.status}`)
   }
   return lines
+}
+
+/** The Markdown block, rendered from the report only. */
+export function renderGuardBlock(report: GuardReport): string {
+  return formatEvidenceBlock({
+    command: 'guard', verdict: report.verdict, commit: report.commit, dirty: report.dirty, lines: renderGuardLines(report),
+  })
+}
+
+/** The block's own lines for a result (tests and callers that have no tree state). */
+export function guardLines(result: GuardResult, stats: ScanStats, checks: readonly Check[] = CHECKS): string[] {
+  return renderGuardLines(guardReport(result, stats, { commit: '', dirty: false }, checks), checks)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1075,27 +1196,34 @@ async function applyMigrations(files: ReadonlyMap<string, string>): Promise<Migr
   }
 }
 
-function parseArgs(argv: string[]): { base?: string; plan?: string } {
-  const args: { base?: string; plan?: string } = {}
+export function parseArgs(argv: string[]): { base?: string; plan?: string; mode: OutputMode } {
+  const args: { base?: string; plan?: string; mode: OutputMode } = { mode: 'markdown' }
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i]
+    const mode = outputModeFlag(flag)
+    if (mode) {
+      if (args.mode !== 'markdown') throw new Error('give at most one of --json and --pr-body')
+      args.mode = mode
+      continue
+    }
     if (flag !== '--base' && flag !== '--plan') throw new Error(`unknown argument: ${flag}`)
     const value = argv[++i]
-    if (!value) throw new Error(`${flag} needs a value`)
+    // A flag in a value's place (`--base --json`) is a missing value, not a ref named --json.
+    if (!value || value.startsWith('--')) throw new Error(`${flag} needs a value`)
     args[flag === '--base' ? 'base' : 'plan'] = value
   }
   return args
 }
 
 export async function main(argv = process.argv.slice(2)): Promise<number> {
-  let args: { base?: string; plan?: string }
+  let args: { base?: string; plan?: string; mode: OutputMode }
   let planText = ''
   try {
     args = parseArgs(argv)
     if (args.plan) planText = readFileSync(args.plan, 'utf8')
   } catch (err) {
     console.error(`error: ${(err as Error).message}`)
-    console.error('usage: npm run -s loop:guard -- [--base <ref>] [--plan <plan.md>]')
+    console.error('usage: npm run -s loop:guard -- [--base <ref>] [--plan <plan.md>] [--json | --pr-body]')
     return 2
   }
   const plan = parsePlan(planText)
@@ -1133,16 +1261,16 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     migrationRun: await applyMigrations(headMigrations),
   }
   const result = evaluate(ctx)
-  const lines = guardLines(result, {
+  const report = guardReport(result, {
     base,
     scanned: { base: baseScan.scanned, head: headScan.scanned },
     edges: { base: baseScan.edges.length, head: headScan.edges.length },
     planFile: args.plan,
     planItems: plan.items.length,
     planRisky: risky.areas,
-  })
-  process.stdout.write(`${formatEvidenceBlock({ command: 'guard', verdict: result.verdict, ...treeState(), lines })}\n`)
-  return result.verdict === 'pass' ? 0 : 1
+  }, treeState())
+  process.stdout.write(`${renderEvidence(args.mode, renderGuardBlock(report), report)}\n`)
+  return report.verdict === 'pass' ? 0 : 1
 }
 
 // Run only as a script, so the tests can import the functions above without side effects.
