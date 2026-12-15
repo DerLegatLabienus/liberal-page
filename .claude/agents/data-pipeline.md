@@ -51,7 +51,7 @@ You are working on the **background data pipeline** of the liberal-page project.
 
 ## Tests (node environment)
 
-- Test files live under `tests/server/knesset/` (nested by feature, not flat): `poller.test.ts`, `poller-alerts.test.ts`, `summarizer.test.ts`, `committee-session-enricher.test.ts`, `mk-list-repository.test.ts`
+- Test files live under `tests/server/knesset/` (nested by feature, not flat): `poller.test.ts`, `poller-alerts.test.ts`, `summarizer.test.ts`, `committee-session-enricher.test.ts`, `knesset-repositories.test.ts` (the small repository tests, one describe per repository)
 - Environment is `node` — no DOM APIs
 - **Do not mock `fs/promises`** — there are no JSON files to protect. Tests run against a real in-memory **pglite** Postgres via `tests/server/db-harness.ts` (`setupTestDb()`), so repository behavior is exercised for real
 - Mock `fetch` for external calls: `vi.spyOn(global, 'fetch')`

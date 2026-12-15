@@ -40,8 +40,9 @@ cannot be judged on its own — a diff alone hides callers, types and existing t
   without RTL and i18n, or an admin surface not set to English and left-to-right; a list with no
   empty state; an interactive widget with no keyboard or `aria` baseline.
 - **Tests in the wrong place:** a new test file flat in a type directory instead of the matching
-  feature folder, or a route test that hand-rolls the Express bootstrap instead of using the shared
-  test-app helper.
+  feature folder, a new test file for a module that already has one (add a `describe` to that
+  file instead; a separate file is right only when it needs different `vi.mock`s), or a route test
+  that hand-rolls the Express bootstrap instead of using the shared test-app helper.
 - **Docs left stale:** the change alters an API route, a table, a component contract or the dev
   workflow and the matching doc was not updated.
 

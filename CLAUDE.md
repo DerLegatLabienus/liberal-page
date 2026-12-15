@@ -37,7 +37,6 @@ npm run db:down          # stop local Postgres
 npm run db:reset         # wipe volume and start fresh (ephemeral)
 npm run -s loop:gate     # run the four gate checks, print one evidence block (exit 0 only if all pass; failing checks' last 20 lines on stderr)
 npm run -s loop:guard -- [--base <ref>] [--plan <plan.md>]  # vs the plan: new packages, cross-area imports, layering, risky areas; always fails on guardrail paths, loop:* scripts, non-registry packages and migrations that don't apply or that drop/rename/retype/delete; exit 0 pass, 1 fail, 2 could not run
-npm run -s loop:proof -- [--base <ref>] [--refactor]  # prove the branch's tests fail on master's source and pass on the branch (refactor: test logic unchanged, suite green on both); exit 0 proved/exempt, 1 otherwise
 ```
 
 ### Local database
@@ -129,7 +128,8 @@ Solo developer. Two lanes; full design in
 rule for this repo** — there is no worktree or merge-at-session-end rule.
 
 **Trunk lane — any session the developer is driving.** Work **directly on `master`**: no feature
-branches, no PRs, no worktrees. Never run `superpowers:using-git-worktrees` or
+branches, no PRs, no worktrees. A cloud session that was given a branch to develop on pushes to that branch
+instead; the developer merges it. Never run `superpowers:using-git-worktrees` or
 `superpowers:finishing-a-development-branch` here, even when another skill hands off to them.
 
 **PR lane — unattended work only** (the loop: `npm run loop:next` picks the next issue from the
@@ -270,81 +270,10 @@ The single source of truth for all TypeScript shapes is `src/types.ts` — share
 
 The site is **Hebrew-first**. Language is detected via `?lang=` query param or `localStorage`, then stored in `document.documentElement.lang/dir`. The parliamentary tracker and several sections only render when `i18n.language === 'he'`. Direction-sensitive components use `useDirection()`, which reads `document.documentElement.dir`.
 
-### Backend API
+### Backend API and letters
 
-| Method   | Path                          | Notes |
-|----------|-------------------------------|-------|
-| `GET`    | `/api/health`                 | health check |
-| `GET`    | `/api/parliament/:type`       | reads tracked entities from DB, returns data |
-| `POST`   | `/api/tracking/add`           | parse URL → fetch metadata → upsert entity + tracking row in DB |
-| `DELETE` | `/api/tracking/:type/:id`     | remove tracking row from DB by entity `id` |
-| `POST`   | `/api/summarize`              | **requireAuth + per-IP rate limit.** SSRF-guarded download (host allowlist + IP check) → Claude (relevance-gated) → cache in DB (summaries_cache) |
-| `GET`    | `/api/bills/search`           | search Knesset OData API |
-| `POST`   | `/api/bills/track`            | add bill by Knesset bill ID |
-| `GET`    | `/api/bills/recent`           | Bills Overview Recent tab (ordered by BillID desc or progress date) |
-| `GET`    | `/api/bills/trending`         | Bills Overview Trending tab (curated list hydrated from OData) |
-| `GET`    | `/api/bills/policy-aligned`   | Bills Overview Policy tab (keyword filter; hidden when flag off) |
-| `GET`    | `/api/committees/list`        | list committees from Knesset API |
-| `POST`   | `/api/committees/track`       | add committee by Knesset committee ID |
-| `GET`    | `/api/committees/info/:id`    | fetch committee detail from Knesset OData |
-| `GET`    | `/api/mks/list`               | list all Knesset members (cached 6 h) |
-| `GET`    | `/api/mks/activity`           | fetch MK activity by `siteId` |
-| `GET`    | `/api/feature-flags`          | all feature flags for the frontend |
-| `POST`   | `/api/analytics/join`         | fire-and-forget join click-through event |
-| `POST`   | `/api/auth/:provider`         | exchange a provider ID token (`google`) for access + refresh tokens, gated by the invite allowlist (`loginWithIdentity`). `loginWithIdentity` requires a **provider-verified email** (nOAuth mitigation) — Google via `email_verified === true`, magic-link via delivery; unverified → 403. Unknown/unsupported provider → 400. **Microsoft is intentionally disabled** (not registered): safe support needs the Entra app registration to emit the `xms_edov` optional claim, which we don't maintain — so `/api/auth/microsoft` → 400. The verified-ownership adapter (`auth-providers/microsoft.ts`) is kept dormant + tested as the blueprint for re-enabling. |
-| `POST`   | `/api/auth/magic-link/request` | **Public.** Neutral (always `200`); emails a single-use 15-min sign-in link if the email is invited/known. Rate-limited per (IP, email). |
-| `POST`   | `/api/auth/magic-link/verify` | exchange a magic-link token (single-use) for access + refresh tokens |
-| `POST`   | `/api/auth/refresh`           | refresh access token |
-| `POST`   | `/api/auth/logout`            | revoke refresh token |
-| `GET`    | `/api/auth/me`                | current user profile (requireAuth) |
-| `PATCH`  | `/api/auth/me`                | update display name (requireAuth) |
-| `POST`   | `/api/meetings/booking-link`  | **Public.** Verify Google identity, check Calendly for active booking, return single-use link |
-| `POST`   | `/api/knesset/transition`     | trigger Knesset transition (bump current number, re-stamp MK terms) |
-| `GET`    | `/api/admin/invites`          | list allowlist emails (admin) |
-| `POST`   | `/api/admin/invites`          | add allowlist email + send invitation (admin) |
-| `DELETE` | `/api/admin/invites/:email`   | remove allowlist email (admin) |
-| `GET`    | `/api/admin/users`            | list all users (admin) |
-| `PATCH`  | `/api/admin/users/:id/role`   | update user role (admin) |
-| `GET`    | `/api/admin/email-templates`  | list email templates (admin) |
-| `PUT`    | `/api/admin/email-templates/:name` | update email template (admin) |
-| `PUT`    | `/api/admin/feature-flags/:name`   | update feature flag enabled/value (admin) |
-| `GET`    | `/api/admin/analytics/join`        | join click-through summary: lifetime + daily rows (admin) |
-| `POST`   | `/api/admin/letters/beautify`      | AI clean+improve letter body HTML (admin; gated by `lettersBeautifyEnabled` flag → 404 when off; rate limited per caller, once every 2 minutes → 429 `rate_limited`; an empty body or an unconfigured AI service does not use up the slot). Output is sanitized. |
-| `POST`   | `/api/admin/letters/regenerate-shares` | rebuild the R2 public share page for every published letter (admin; per-letter no-op when R2 unconfigured or `publicSharePages` off). Returns `{ regenerated }`. Used to roll share-page changes onto existing letters without editing them. |
-| `GET`    | `/api/admin/letters/media`         | list R2-hosted letter image assets (admin; 503 when R2 unconfigured) |
-| `POST`   | `/api/admin/letters/media`         | upload raster image to R2 (admin; byte-sniff raster-only + 5 MB; 503 when R2 unconfigured) |
-| `DELETE` | `/api/admin/letters/media/:id`     | delete image from R2 + DB (admin; 503 when R2 unconfigured) |
-| `GET`    | `/api/letters/contacts`            | **requireAuth + `lettersEnabled`.** Read-only address book for the recipient picker (optional `?q=` search, optional `?channel=email\|sms\|whatsapp` to return only contacts reachable on that channel; unknown channel → 400). Returns widened contacts (email/phone/hasWhatsapp/photoUrl/mkSiteId). |
-| `POST`   | `/api/public/letters/:id/send` | **Public, no-auth.** Fire-and-forget send counter for the public share/send pages, and the member detail page for SMS/WhatsApp. **Query params:** `?action=mailto\|gmail\|copy\|sms\|whatsapp` (+ optional `&contactId=N`); returns **204**. Records the `public_*` bucket **and** rolls into the `lifetime` bucket; for sms/whatsapp with a `contactId`, also records a per-recipient breakdown. Gated by `lettersEnabled` + letter published. When `publicSendTurnstile` is on, verifies a Cloudflare Turnstile token (sent as the beacon's `text/plain` request body) via `siteverify`; fails open when `TURNSTILE_SECRET_KEY` is unset. |
-
-`type` is one of `bill`, `committee`, or `mk`.
-
-**Multi-channel letters (Email / SMS / WhatsApp).** A Letter goes out over one or more Channels
-via **compose-assist deep links — there is no backend sender**; each Sender (see `GLOSSARY.md`)
-sends from their own mail/SMS/WhatsApp app. The compose-URL builders live in `src/lib/letter-urls.ts`
-(pure, no deps): `buildMailtoUrl`/`buildGmailComposeUrl` for email, `buildWhatsappUrl` (`wa.me`) and
-`buildSmsUrl` (`sms:<phone>?&body=` — the `?&` form works on both iOS and Android) for the deep-link
-channels. `server/services/letter-utils.ts` re-exports them, and `server/services/channel-send.ts`
-`buildChannelSends()` resolves a letter's channels into one mailto/Gmail link for email plus a
-**per-recipient** `sms:`/`wa.me` link list (skipping recipients not reachable on that channel).
-Email `bodyText` (the mailto/Gmail body) is derived server-side as `stripHtml(bodyHtml)` in
-`replaceForLetter`; `renderedHtml` is `bodyHtml` injected into the selected template's `{{CONTENT}}`.
-Recipients are stored as **`contact_id[]` and resolved live** from `letter_contacts` — fixing a
-contact's phone/email updates every letter (draft or published). Member client-side recipient
-editing was removed. The letters admin UI follows the admin rule (English, LTR, no i18n
-keys); letter content itself is always Hebrew RTL — see `docs/design-system.md` §5.
-
-**Share links.** Every published letter gets a public, no-login R2 page at
-`{R2_PUBLIC_BASE_URL}/letter/{id}.html` (written by `share-publisher.ts`). The API attaches a
-`shareUrl` to each letter — on the admin list *and* the member list/detail — via the single
-resolver `server/services/share-url.ts` `makeShareUrlResolver()`, which returns a URL only when R2
-is configured **and** the `publicSharePages` flag is on **and** the letter is published (otherwise
-`null`, so the UI never offers a link to a 404). `src/components/letters/CopyShareLink.tsx` renders
-the copy button wherever `shareUrl` is non-null (admin table, letters list, letter detail).
-
-Letter & template HTML written via the letter/template admin routes is sanitized
-server-side (`server/services/html-sanitizer.ts`, strict allowlist) before storage,
-since it is later opened in a scriptable context (Blob "open in new tab", rich clipboard).
+Every route, its auth and its flags, plus how multi-channel letters, share links and HTML
+sanitizing work: `docs/architecture.md` § Backend API. Read it before adding or changing a route.
 
 ### External data sources
 
@@ -361,9 +290,7 @@ ever needed.
 
 ### Poller
 
-Started by `server/index.ts` on listen. Default interval: 6 hours (`POLL_INTERVAL_MS`). On total failure, backs off exponentially from 1 min up to 10 min.
-
-Each cycle: polls bills via oknesset, fetches committee sessions and runs `committee-session-enricher`, fetches MK activity via `knesset-scraper`. Sets `hasNewData: true` when new content is detected. All writes go through `BillsRepository`, `CommitteesRepository`, and `MksRepository` — no JSON file writing.
+What each cycle does, its interval and its failure backoff: `docs/architecture.md` § Poller.
 
 ### Repositories and caches
 
@@ -389,7 +316,9 @@ now-removed `tests/hooks/`). Within each, tests are nested one level deeper by *
 routes/repositories (`tests/components/` only uses `letters/knesset/auth`). A few
 features (Calendly/meetings) and generic site/static components aren't scattered enough
 to need a folder and stay flat. New test files should land in the matching feature
-folder, not flat in the type directory.
+folder, not flat in the type directory. Add tests for a module to its existing test file; start a
+new file only for a module with none, or when the tests need different `vi.mock`s (mocks apply to
+the whole file).
 
 `tests/support/test-app.ts` (`createTestApp(basePath, router)`) and `tests/support/fixtures.ts`
 hold shared route-test bootstrap and repeated object fixtures — reuse them for new route
@@ -435,17 +364,8 @@ bash /path/to/start-server.sh --project-dir /path/to/project --host 0.0.0.0 --ur
 
 ## graphify
 
-A knowledge graph of this repo lives in `graphify-out/` (gitignored, local only). Nothing here is
-an instruction to follow; hooks do the work:
-
-- **Reminder to query the graph** before a code search: a `PreToolUse` hook.
-- **Code layer rebuild** (AST only, free) after commit, checkout, merge and rebase: git hooks.
-- **Stale docs notice** at session start: a `SessionStart` hook. The docs layer needs an LLM, so
-  it is only ever refreshed by `/graphify --update`, on request.
-
-All of these are per-machine and untracked (`.git/hooks/`, `.claude/settings.local.json`,
-`~/.claude/hooks/graphify-*.sh`). A fresh clone needs `graphify hook install` plus those local
-pieces. Uncommitted edits are not in the graph until committed, or until `graphify update .`.
+Local machines only: a knowledge graph in `graphify-out/` (gitignored), kept fresh by per-machine
+hooks. Cloud sessions have neither; search the code directly. Setup: `graphify hook install`.
 
 ## Agent skills
 
