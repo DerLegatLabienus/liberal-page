@@ -383,6 +383,27 @@ through the loop's review pass below.
 Every decision here is cheap to reverse (a dashboard toggle, a workflow file, a rules paragraph),
 so none is recorded as an ADR.
 
+### Loop branch names (added 2026-12-15)
+
+The cloud session the loop runs in puts it on a branch of the harness's own naming
+(`claude/<random-words>`). Pushed as is, that name says nothing about the work, and the picker
+does not recognise it as a loop branch (it then relies on the `loop` label alone).
+
+Tested on 2026-12-15 with a throwaway PR (#59): from that session, GitHub's branch-rename
+endpoint and deleting a branch are both refused by the session's proxy (HTTP 403), but pushing
+to any new branch name works. So a branch cannot be fixed after the first push; it has to be
+named right *before* it:
+
+- `npm run loop:branch -- "<pr title>"` (`scripts/loop/branch.ts`) builds `<type>/<issue>-slug`
+  from the title the PR will have (`<type>(<scope>): <subject> (#<issue>)`; slug = first four
+  meaningful ASCII words of the subject), checks GitHub for the name and adds `-2` … `-9` when it
+  is taken, and prints it. Exit 2 for a title of the wrong shape.
+- Lifecycle: build step 7 runs it, pushes with `git push -u origin HEAD:<name>` and opens the PR
+  from `<name>`. The harness branch is never pushed. A review pass pushes with
+  `git push origin HEAD:<branch>`, so its commit reaches the PR's branch whatever the local
+  branch is called.
+- PRs already open from a `claude/…` branch keep it: renaming them would mean a new PR.
+
 ## Testing Decisions
 
 A good test here checks behaviour a person would notice — which item the loop would take, which
