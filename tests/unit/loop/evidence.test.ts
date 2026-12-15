@@ -21,8 +21,8 @@ describe('formatEvidenceBlock', () => {
   })
 
   it('says when the tree had uncommitted changes', () => {
-    const text = formatEvidenceBlock({ command: 'proof', verdict: 'fail', commit: 'abc1234', dirty: true, lines: [] })
-    expect(text).toContain('**loop:proof: FAIL**')
+    const text = formatEvidenceBlock({ command: 'guard', verdict: 'fail', commit: 'abc1234', dirty: true, lines: [] })
+    expect(text).toContain('**loop:guard: FAIL**')
     expect(text).toContain('`abc1234` (uncommitted changes present)')
   })
 })
@@ -44,7 +44,7 @@ describe('findEvidenceBlock', () => {
   })
 
   it('uses one marker per command', () => {
-    expect(evidenceMarker('proof')).toBe('<!-- loop:proof -->')
+    expect(evidenceMarker('gate')).toBe('<!-- loop:gate -->')
   })
 })
 

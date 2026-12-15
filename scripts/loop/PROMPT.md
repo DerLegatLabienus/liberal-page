@@ -155,9 +155,27 @@ without data, and the tests need none. Never print, echo or inspect `LOOP_DATABA
    plan lists, one reviewable step each; if the work turns out to need something the plan did
    not say (another file area, a package, a risky area), follow **Blocked** instead of going
    past the plan. Follow `CLAUDE.md`: `docs/design-system.md` for any
-   UI, `GLOSSARY.md` for terms, tests in the matching feature folder. Add or update tests for the
-   behaviour you change. Update the docs the change makes stale. Use conventional commit
-   messages.
+   UI, `GLOSSARY.md` for terms, tests in the matching feature folder. Update the docs the change
+   makes stale. Use conventional commit messages.
+
+   **Tests come with the change, and you show they mean something.** For a `fix` or `feat`, add
+   or update a test for each behaviour you change, in the same commits as the code. Then, with
+   everything committed, run the tests you added or changed twice:
+
+   ```bash
+   git diff --binary origin/master...HEAD -- . ':(exclude)tests/' | git apply -R  # old code, new tests
+   npx vitest run <the test files you added or changed>                         # must FAIL
+   git reset --hard HEAD && git clean -fd                                       # back to your branch
+   npx vitest run <the same files>                                              # must PASS
+   ```
+
+   If `git apply` prints an error, it changed nothing: stop and report it rather than reading the
+   next run as the old code. A FAIL counts only when tests ran and an assertion failed. A file
+   that cannot load counts only when it imports a module new on this branch; any other load
+   error, or "No test files found", is not a result: fix the command and run again. A test that
+   passes on the old code does not check your change: rewrite it until it fails there. Keep both runs' `Tests` summary lines for the PR body. A `refactor`, `docs`, `style`,
+   `test` or `chore` branch skips this; a `refactor` changes no existing test and keeps the
+   suite green.
 
 4. **Check for collisions with work in flight.** For each number in `openPrs`, run
    the "List a PR's changed files" command above and compare with your own changed files
@@ -190,7 +208,8 @@ without data, and the tests need none. Never print, echo or inspect `LOOP_DATABA
    - Body: the `Closes #<number>` or `Refs #<number>` line from step 6, and the issue's title;
      for a planned issue, links to the plan and to the approval (`plan.url`, `approval.url`);
      what you changed and why; **what you verified and
-     how** (gate results with test counts, any manual check); "Overlaps" if step 4 found any; and
+     how** (gate results with test counts, the red-green runs from step 3 with both `Tests`
+     lines, any manual check); "Overlaps" if step 4 found any; and
      anything you could **not** verify, stated plainly. Never describe a check you did not run as
      passed.
 

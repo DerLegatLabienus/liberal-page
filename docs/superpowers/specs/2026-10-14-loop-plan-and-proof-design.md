@@ -297,30 +297,17 @@ The four reviewers that run on the PR afterwards, and the single review pass, do
 
 ## Proof by script
 
-Three commands. Each prints a fixed-format block that starts with a marker comment, so a later
+Two commands (originally three; see `loop:proof` below). Each prints a fixed-format block that starts with a marker comment, so a later
 check can find it.
 
 **`loop:gate`** runs the four gate commands itself and reports each one's result and telling
 line, with the commit it ran at.
 
-**`loop:proof`** shows the tests mean something.
-
-- **Fix or feature:** the test files the branch adds or changes are run twice. On `master`'s
-  source at least one must fail; on the branch all must pass. A test that passes either way
-  proves nothing, and the proof fails.
-- **Refactor** (a `refactor/` branch): no existing test logic may change, only import and mock
-  paths, and the suite must be green on `master`'s source and on the branch.
-- Docs-only branches are exempt.
-- As built (fail-closed; `scripts/loop/proof.ts` header): a file passes only when vitest marks
-  the file passed and the run exits 0; a file that cannot load on `master`'s source counts as
-  failing there only when it is new on the branch; a refactor also fails when it changes test
-  support files under `tests/`, `vitest.config.ts`, `src/test-setup.ts`, `src/__mocks__/` or a
-  snapshot, or the set of names a test imports (moving a name to another import statement is
-  allowed; renaming, aliasing, adding or removing one, or changing its kind is not); an explicit `--base` resolves to its merge base with
-  the branch.
-
-The run on `master`'s source uses a temporary git worktree outside the repo, with
-`node_modules` linked in, removed afterwards. The working tree is never modified.
+**`loop:proof`** (removed 2026-12-15). It ran the branch's tests on `master`'s source and on the
+branch, but nothing ever called it: neither `PROMPT.md` nor CI. Replaced by a step inside the
+build (`PROMPT.md` step 3): the tests ship with the change, and the agent itself runs them on
+the old code (they must fail) and on its branch (they must pass), and puts both results in the
+PR body. The reviewers check the tests as part of the diff.
 
 **`loop:guard`** checks the diff against the rules for risky work and new dependencies (next
 section). It runs on every build, risky or not.
@@ -388,7 +375,7 @@ hands it back through the blocked path. It becomes possible when multi-part work
 | `scripts/loop/select-item.ts` | `risky` no longer excludes an issue; an issue's state (build, plan, waiting) is derived from its size and risky labels and its comments |
 | `scripts/loop/issue.ts` | Comments carry the app stamp and the author association; the loop's comments are recognised by stamp or heading; the plan, its approval and any feedback are found here |
 | `scripts/loop/next-item.ts` | A new action `plan`; `new` carries the approved plan for a planned issue |
-| `scripts/loop/gate.ts`, `proof.ts`, `guard.ts` | New commands |
+| `scripts/loop/gate.ts`, `guard.ts` | New commands (`proof.ts` removed 2026-12-15) |
 | `scripts/loop/PROMPT.md` | A Plan section; the build steps above; the hard limit on the risky tier replaced by the rules here; the guardrail list |
 | `docs/nfr.md` | New, drafted then corrected by the developer |
 | `CLAUDE.md`, the workflow spec | The loop's rules updated to match |
@@ -418,14 +405,12 @@ The supervised trial tests the first three.
   the developer's merge. A merged migration applies itself on the next deploy.
 - **`CLAUDE.md` is not a guardrail path**, because ordinary work must update it. A loop PR could
   reword the loop's own rules there; the reviewers and the merge are the only check.
-- **The refactor check is textual.** It compares test files after setting aside import and mock
-  path lines.
 
 ## Success measures
 
 1. The developer labels a `size:M` or `size:L` issue `loop-safe`, approves its plan, and merges
    the PR without editing it.
-2. Every code PR carries the gate and proof blocks.
+2. Every code PR carries the gate block and, for a fix or feature, the red-green runs.
 3. The reviewers that run on the PR report fewer findings than the five across the first six
    loop PRs.
 4. One risky-tier issue reaches `master` through the loop. The first candidate is the
@@ -438,7 +423,7 @@ Built in the trunk lane. Each step is testable before the next.
 0. **The vocabulary rename**, as one risky-tier change (see Triage and one vocabulary), with the
    routine paused. Everything after it uses the new names.
 1. `docs/nfr.md`, drafted and corrected.
-2. The proof commands: `loop:gate`, `loop:proof`, `loop:guard`.
+2. The proof commands: `loop:gate`, `loop:guard` (`loop:proof` removed 2026-12-15).
 3. The picker: the app stamp, approval, the `plan` action, `risky` eligibility. Tested read-only
    against the repository's real issues and comments.
 4. `PROMPT.md`, `CLAUDE.md` and the workflow spec; the `plan-ready` label.

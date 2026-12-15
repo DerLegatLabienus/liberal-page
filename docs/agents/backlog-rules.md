@@ -112,5 +112,5 @@ built.
   are instructions in its prompt; nothing in GitHub enforces them.
 
 Design: `docs/superpowers/specs/2026-10-14-loop-plan-and-proof-design.md`. Built so far: plans
-and approval. Not built yet: proof blocks and review inside the run, risky work, wider scope and
+and approval. Not built yet: evidence blocks and review inside the run, risky work, wider scope and
 loop triage.

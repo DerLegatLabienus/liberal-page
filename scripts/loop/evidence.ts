@@ -1,4 +1,4 @@
-// Shared by the loop's proof commands (`loop:gate`, `loop:proof`, `loop:guard`): the fixed
+// Shared by the loop's proof commands (`loop:gate`, `loop:guard`): the fixed
 // evidence-block format and the git facts every block carries.
 //
 // Each command prints one block that starts with a marker comment, so a later check (the PR
@@ -6,7 +6,7 @@
 // command; the verdict line says whether it passed.
 import { execFileSync } from 'node:child_process'
 
-export type EvidenceCommand = 'gate' | 'proof' | 'guard'
+export type EvidenceCommand = 'gate' | 'guard'
 export type Verdict = 'pass' | 'fail'
 
 /** The first line of every block, e.g. `<!-- loop:gate -->`. */
