@@ -7,6 +7,10 @@ import {
   evaluate,
   extractSpecifiers,
   guardLines,
+  guardReport,
+  renderGuardBlock,
+  renderGuardLines,
+  parseArgs,
   isScannedFile,
   KNOWN_EXCEPTIONS,
   layeringViolation,
@@ -874,5 +878,105 @@ describe('declaresNoRiskyArea', () => {
     expect(declaresNoRiskyArea('**Risky areas:** migrations')).toBe(false)
     expect(declaresNoRiskyArea('**Risky areas:** a small DB tweak')).toBe(false)
     expect(declaresNoRiskyArea('**Risky areas:** none, auth')).toBe(false)
+  })
+})
+
+describe('guard result object', () => {
+  const stats = { base: 'f'.repeat(40), scanned: { base: 10, head: 11 }, edges: { base: 4, head: 5 } }
+  const tree = { commit: 'abc1234', dirty: false }
+  const failing = ctx({
+    addedPackages: [{ name: 'zod', version: '^3', list: 'dependencies' }],
+    nonRegistry: [{ name: 'a', version: 'github:o/a', list: 'devDependencies' }],
+    newEdges: [edge('src/hooks/a.ts', 'server/services/b.ts')],
+    changedPaths: ['server/db/migrations/0030_x.sql', 'scripts/loop/gate.ts', 'server/middleware/auth.ts'],
+    riskyUnclear: ['a small DB tweak'],
+    loopScriptChanges: ['loop:gate'],
+    migrations: {
+      added: [{ file: 'server/db/migrations/0030_x.sql', sql: 'ALTER TABLE a DROP COLUMN `b`;' }],
+      edited: ['server/db/migrations/0001_a.sql'],
+      unjournaled: ['server/db/migrations/0031_y.sql'],
+    },
+    journalOutside: ['../x'],
+    migrationRun: { ok: false, error: 'syntax error at "x"' },
+  })
+  const passing = ctx({
+    riskyDeclared: ['migrations'],
+    changedPaths: ['server/db/migrations/0030_x.sql'],
+    migrations: { added: [{ file: 'server/db/migrations/0030_x.sql', sql: 'ALTER TABLE a ADD COLUMN b int;' }], edited: [], unjournaled: [] },
+    migrationRun: { ok: true, applied: 31, total: 31 },
+  })
+
+  it('renders the same lines as before, for a pass and a fail, and from its own JSON', () => {
+    for (const c of [passing, failing]) {
+      const result = evaluate(c)
+      const report = guardReport(result, stats, tree)
+      expect(renderGuardLines(report)).toEqual(guardLines(result, stats))
+      const parsed = JSON.parse(JSON.stringify(report))
+      expect(renderGuardBlock(parsed)).toBe(renderGuardBlock(report))
+      expect(renderGuardBlock(report)).toBe(formatEvidenceBlock({ command: 'guard', verdict: result.verdict, ...tree, lines: guardLines(result, stats) }))
+    }
+  })
+
+  it('carries the common fields, the scan and the plan', () => {
+    const report = guardReport(evaluate(passing), { ...stats, planFile: 'plan.md', planItems: 2, planRisky: ['migrations'] }, tree)
+    expect(report).toMatchObject({
+      schemaVersion: 1, command: 'guard', verdict: 'pass', commit: 'abc1234', dirty: false, base: 'f'.repeat(40),
+      scan: { files: { base: 10, head: 11 }, crossAreaImports: { base: 4, head: 5 } },
+      plan: { file: 'plan.md', items: 2, riskyAreas: ['migrations'] },
+    })
+    expect(guardReport(evaluate(passing), stats, tree).plan).toBeNull()
+  })
+
+  it('puts every finding in its section as typed fields with its status', () => {
+    const r = guardReport(evaluate(failing), stats, tree)
+    expect(r.verdict).toBe('fail')
+    expect(r.packagesAdded).toEqual([
+      { kind: 'package', name: 'zod', version: '^3', list: 'dependencies', nonRegistry: false, status: 'undeclared' },
+      { kind: 'package', name: 'a', version: 'github:o/a', list: 'devDependencies', nonRegistry: true, status: 'violation' },
+    ])
+    expect(r.crossAreaImports).toEqual([{
+      kind: 'import', from: 'src/hooks/a.ts', to: 'server/services/b.ts',
+      edge: { fromArea: 'src/hooks', toArea: 'server/services' }, status: 'undeclared',
+    }])
+    expect(r.layeringViolations).toEqual([
+      { kind: 'layering', from: 'src/hooks/a.ts', to: 'server/services/b.ts', rule: expect.stringContaining('src/ never imports server/'), status: 'violation' },
+    ])
+    expect(r.riskyAreas).toContainEqual({ kind: 'risky-area', area: 'migrations', paths: ['server/db/migrations/0030_x.sql'], status: 'undeclared' })
+    expect(r.riskyAreas).toContainEqual({ kind: 'risky-unclear', item: 'a small DB tweak', status: 'unclear' })
+    expect(r.guardrailPaths).toEqual([
+      { kind: 'guardrail-path', path: 'scripts/loop/gate.ts', status: 'violation' },
+      { kind: 'loop-script', script: 'loop:gate', status: 'violation' },
+    ])
+    expect(r.migrations).toEqual([
+      { kind: 'journal-outside', tag: '../x', status: 'violation' },
+      { kind: 'unjournaled', file: 'server/db/migrations/0031_y.sql', status: 'violation' },
+      { kind: 'migrations-failed', error: 'syntax error at "x"', status: 'violation' },
+    ])
+    expect(r.destructive).toEqual([
+      expect.objectContaining({ kind: 'destructive', file: 'server/db/migrations/0030_x.sql', statement: expect.stringContaining('`b`'), status: 'violation' }),
+      { kind: 'migration-edited', file: 'server/db/migrations/0001_a.sql', status: 'violation' },
+    ])
+    // The raw statement keeps its backticks in the JSON; only the block swaps them for quotes.
+    expect(renderGuardLines(r).some((l) => l.includes("DROP COLUMN 'b'"))).toBe(true)
+  })
+
+  it('keeps every section present, empty when nothing was found', () => {
+    const r = guardReport(evaluate(ctx()), stats, tree)
+    for (const key of ['packagesAdded', 'crossAreaImports', 'layeringViolations', 'riskyAreas', 'guardrailPaths', 'migrations', 'destructive'] as const) {
+      expect(r[key]).toEqual([])
+    }
+  })
+})
+
+describe('parseArgs', () => {
+  it('takes --base, --plan and one output flag', () => {
+    expect(parseArgs([])).toEqual({ mode: 'markdown' })
+    expect(parseArgs(['--base', 'x', '--json', '--plan', 'p.md'])).toEqual({ base: 'x', plan: 'p.md', mode: 'json' })
+    expect(parseArgs(['--pr-body']).mode).toBe('pr-body')
+  })
+  it('rejects unknown flags, a missing value and two output flags', () => {
+    expect(() => parseArgs(['--verbose'])).toThrow(/unknown argument/)
+    expect(() => parseArgs(['--base'])).toThrow(/needs a value/)
+    expect(() => parseArgs(['--json', '--pr-body'])).toThrow(/at most one/)
   })
 })

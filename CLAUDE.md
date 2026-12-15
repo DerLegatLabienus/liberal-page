@@ -37,6 +37,7 @@ npm run db:down          # stop local Postgres
 npm run db:reset         # wipe volume and start fresh (ephemeral)
 npm run -s loop:gate     # run the four gate checks, print one evidence block (exit 0 only if all pass; failing checks' last 20 lines on stderr)
 npm run -s loop:guard -- [--base <ref>] [--plan <plan.md>]  # vs the plan: new packages, cross-area imports, layering, risky areas; always fails on guardrail paths, loop:* scripts, non-registry packages and migrations that don't apply or that drop/rename/retype/delete; exit 0 pass, 1 fail, 2 could not run
+                         # both take --json (the result object as one JSON document) or --pr-body (the block, then that JSON in a collapsed <details>); same exit codes
 ```
 
 ### Local database

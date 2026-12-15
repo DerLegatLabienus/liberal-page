@@ -4,7 +4,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import {
-  changedPaths, evidenceMarker, findEvidenceBlock, formatEvidenceBlock, resolveBase, treeState,
+  EVIDENCE_SCHEMA_VERSION, changedPaths, evidenceMarker, findEvidenceBlock, findEvidenceJson, formatEvidenceBlock,
+  formatEvidenceForPr, formatEvidenceJson, outputModeFlag, renderEvidence, resolveBase, treeState,
+  type EvidenceResult,
 } from '../../../scripts/loop/evidence'
 
 describe('formatEvidenceBlock', () => {
@@ -45,6 +47,65 @@ describe('findEvidenceBlock', () => {
 
   it('uses one marker per command', () => {
     expect(evidenceMarker('gate')).toBe('<!-- loop:gate -->')
+  })
+})
+
+describe('result object: JSON and the PR-body form', () => {
+  const result: EvidenceResult & { checks: unknown[] } = {
+    schemaVersion: EVIDENCE_SCHEMA_VERSION, command: 'gate', verdict: 'fail', commit: 'abc1234', dirty: false,
+    // A string with backticks, a fence and a newline must not break the fence around the JSON.
+    checks: [{ name: 'test', summary: { text: 'see ```json\n``` and `x`' } }],
+  }
+  const markdown = formatEvidenceBlock({ command: 'gate', verdict: 'fail', commit: 'abc1234', dirty: false, lines: ['- test: FAIL'] })
+
+  it('starts the schema at version 1', () => {
+    expect(EVIDENCE_SCHEMA_VERSION).toBe(1)
+  })
+
+  it('prints one JSON document that parses back to the object', () => {
+    expect(JSON.parse(formatEvidenceJson(result))).toEqual(result)
+  })
+
+  it('puts the Markdown block first, then the JSON in a collapsed section', () => {
+    const pr = formatEvidenceForPr(markdown, result)
+    expect(pr.startsWith(`${markdown}\n\n<details>\n<summary>loop:gate JSON</summary>\n\n\`\`\`json\n`)).toBe(true)
+    expect(pr.endsWith('\n```\n\n</details>')).toBe(true)
+    // The blank line after the block keeps the details out of the block.
+    expect(findEvidenceBlock(pr, 'gate')).toBe(markdown)
+  })
+
+  it('reads the object back out of a PR body, LF or CRLF', () => {
+    const body = `## Summary\nstuff\n\n${formatEvidenceForPr(markdown, result)}\n\n## Next\n`
+    expect(findEvidenceJson(body, 'gate')).toEqual(result)
+    expect(findEvidenceJson(body.replace(/\n/g, '\r\n'), 'gate')).toEqual(result)
+  })
+
+  it('finds each command\'s JSON when a body carries two', () => {
+    const guard: EvidenceResult = { schemaVersion: 1, command: 'guard', verdict: 'pass', commit: 'abc1234', dirty: true, base: 'f'.repeat(40) }
+    const guardBlock = formatEvidenceBlock({ command: 'guard', verdict: 'pass', commit: 'abc1234', dirty: true, lines: [] })
+    const body = `${formatEvidenceForPr(markdown, result)}\n\n${formatEvidenceForPr(guardBlock, guard)}`
+    expect(findEvidenceJson(body, 'gate')).toEqual(result)
+    expect(findEvidenceJson(body, 'guard')).toEqual(guard)
+  })
+
+  it('returns null when there is no JSON, it does not parse, or it is for another command or version', () => {
+    expect(findEvidenceJson(markdown, 'gate')).toBeNull()
+    expect(findEvidenceJson('<summary>loop:gate JSON</summary>\n\n```json\n{ nope\n```', 'gate')).toBeNull()
+    expect(findEvidenceJson('<summary>loop:gate JSON</summary>\n\n```json\n{"command":"guard","schemaVersion":1}\n```', 'gate')).toBeNull()
+    expect(findEvidenceJson('<summary>loop:gate JSON</summary>\n\n```json\n{"command":"gate","schemaVersion":2}\n```', 'gate')).toBeNull()
+    expect(findEvidenceJson('<summary>loop:gate JSON</summary>\n\n```json\n{"command":"gate"', 'gate')).toBeNull()
+  })
+
+  it('renders each output mode from the same object', () => {
+    expect(renderEvidence('markdown', markdown, result)).toBe(markdown)
+    expect(JSON.parse(renderEvidence('json', markdown, result))).toEqual(result)
+    expect(findEvidenceJson(renderEvidence('pr-body', markdown, result), 'gate')).toEqual(result)
+  })
+
+  it('knows the two output flags and nothing else', () => {
+    expect(outputModeFlag('--json')).toBe('json')
+    expect(outputModeFlag('--pr-body')).toBe('pr-body')
+    expect(outputModeFlag('--base')).toBeNull()
   })
 })
 
