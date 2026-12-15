@@ -48,6 +48,7 @@ This run happens in a cloud session where GitHub's GraphQL API is blocked. **`gh
 | To do this | Run |
 |---|---|
 | Open a PR | `gh api R/pulls -f title='…' -f head='<branch>' -f base=master -F body=@pr-body.md --jq '.number, .html_url'` |
+| Name the PR's branch | `npm run -s loop:branch -- "<pr title>"` |
 | Add the `loop` label | `gh api R/issues/<n>/labels -f 'labels[]=loop'` |
 | Assign the developer | `gh api R/issues/<n>/assignees -f 'assignees[]=DerLegatLabienus'` |
 | Request the developer's review | `gh api R/pulls/<n>/requested_reviewers -f 'reviewers[]=DerLegatLabienus'` |
@@ -67,7 +68,8 @@ the **first line** of `comment.md`: nothing above it, and no code fence around t
 
 Write PR bodies and comments to a file first (`pr-body.md`, `comment.md`, both untracked; do not
 commit them) and pass the file with `-F body=@file`, so their text never goes through the shell.
-Push branches with `git push -u origin <branch>`.
+Push a new PR's branch with `git push -u origin HEAD:<name>`, where `<name>` is what
+`loop:branch` printed (build step 7); push a review pass with `git push origin HEAD:<branch>`.
 
 ## Data access
 
@@ -149,6 +151,10 @@ without data, and the tests need none. Never print, echo or inspect `LOOP_DATABA
    later, so it must be there, directly after the slash. Do not put the issue's old
    `LibPage-NNN` ID in the branch name, even though the issue's title shows one.
    Never base your branch on another open PR's branch.
+   If the session has already put you on a branch it named itself (for example
+   `claude/<random-words>`), work on it locally but **never push it under that name**: step 7
+   gives the remote branch its proper name. A pushed branch cannot be renamed or deleted from
+   this session, so the first push must already carry the right name.
 
 3. **Implement** the issue and nothing more. Its acceptance criteria say what done means; its
    "Out of scope" section says what to leave alone. For a planned issue, make the commits the
@@ -197,7 +203,12 @@ without data, and the tests need none. Never print, echo or inspect `LOOP_DATABA
      (remove `ready-for-agent`) and flag it (add `needs-info`) with the commands in the table
      above, so the developer decides what happens to the rest.
 
-7. **Open the pull request** against `master`:
+7. **Name and push the branch, then open the pull request** against `master`:
+   - Branch: `npm run -s loop:branch -- "<the PR title below>"` prints `<type>/<number>-slug`,
+     built from the title (with `-2` … when that name is taken). Exit 2 means the title does
+     not have the shape below: fix the title and run it again. Then
+     `git push -u origin HEAD:<name>` and open the PR with `head='<name>'`. If the command
+     fails with exit 1, build the name by hand following step 2 and say so in the report.
    - Title: a conventional-commit subject ending with the issue number in brackets, e.g.
      `fix(auth): use the primary token in AuthControl (#123)`
    - Label: `loop`. If adding the label fails, open the PR without it and say so in the report;
@@ -318,6 +329,9 @@ pass per PR to address what they found; after it, anything still open is the dev
    must be there. If you fixed nothing, still record the pass with
    `git commit --allow-empty -m "chore: no changes from review (review pass)" -m "Loop-Review-Pass: true" -m "Refs: <id>"`,
    so the PR is not picked for a pass again next week.
+
+   Push with `git push origin HEAD:<branch>` (`branch` from the JSON), so the commit lands on
+   the PR's branch whatever the session named your local one.
 6. **Answer the comments: post ONE comment on the PR** (the "Post a comment" command above),
    headed `### loop — review pass`. This comment is your reply to the reviewers. **A fix you
    pushed is not finished until it is answered here**: a reader of the PR must be able to see,
