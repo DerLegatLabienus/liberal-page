@@ -97,15 +97,8 @@ export function formatEvidenceForPr(markdown: string, result: EvidenceResult): s
   ].join('\n')
 }
 
-/**
- * The parsed result object a PR body carries for a command (see formatEvidenceForPr), or null
- * when there is none, it does not parse, or it is for another command or schema version.
- * Works on LF and CRLF bodies.
- */
-export function findEvidenceJson(text: string, command: EvidenceCommand): EvidenceResult | null {
-  const summary = text.indexOf(jsonSummary(command))
-  if (summary === -1) return null
-  const rest = text.slice(summary)
+/** The JSON after one `<summary>` occurrence, parsed, or null. */
+function jsonAfter(rest: string, command: EvidenceCommand): EvidenceResult | null {
   const open = rest.match(/\r?\n```json\r?\n/)
   if (!open || open.index === undefined) return null
   const body = rest.slice(open.index + open[0].length)
@@ -122,6 +115,23 @@ export function findEvidenceJson(text: string, command: EvidenceCommand): Eviden
   if (typeof parsed !== 'object' || parsed === null) return null
   const r = parsed as Partial<EvidenceResult>
   return r.command === command && r.schemaVersion === EVIDENCE_SCHEMA_VERSION ? (parsed as EvidenceResult) : null
+}
+
+/**
+ * The parsed result object a PR body carries for a command (see formatEvidenceForPr), or null
+ * when there is none that parses as that command's object at this schema version. When the
+ * summary line occurs more than once (quoted in prose, or an older block left above a newer
+ * one), the last one that parses wins. Works on LF and CRLF bodies. The fields past the
+ * common ones are not checked here: use the command's own reader (readGateResult,
+ * readGuardReport) for its typed object.
+ */
+export function findEvidenceJson(text: string, command: EvidenceCommand): EvidenceResult | null {
+  const summary = jsonSummary(command)
+  let found: EvidenceResult | null = null
+  for (let at = text.indexOf(summary); at !== -1; at = text.indexOf(summary, at + summary.length)) {
+    found = jsonAfter(text.slice(at), command) ?? found
+  }
+  return found
 }
 
 /** The output modes every command takes: the Markdown block (default), `--json`, `--pr-body`. */

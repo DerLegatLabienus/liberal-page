@@ -11,6 +11,7 @@ import {
   gateResult,
   main,
   parseGateArgs,
+  readGateResult,
   parseSummary,
   renderCheckLine,
   renderGateBlock,
@@ -388,6 +389,22 @@ describe('result object', () => {
     expect(build).toMatchObject({ verdict: 'fail', exitCode: null, outcome: 'timed-out', summary: { text: 'timed out after 20 min' } })
     expect(checkEntry({ name: 'lint', display: 'npm run lint', exitCode: null, output: '', error: 'spawn sh ENOENT' }).outcome).toBe('could-not-run')
     expect(checkEntry({ name: 'lint', display: 'npm run lint', exitCode: null, output: '', signal: 'SIGKILL' }).outcome).toBe('killed')
+  })
+
+  it('fails a check that did not finish even when its exit status reads 0', () => {
+    const entry = checkEntry({ name: 'lint', display: 'npm run lint', exitCode: 0, output: '', error: 'odd' })
+    expect(entry).toMatchObject({ verdict: 'fail', outcome: 'could-not-run' })
+    expect(renderCheckLine(entry)).toContain(': FAIL — ')
+  })
+
+  it('reads its typed object back out of a PR body, and nothing that lacks checks', () => {
+    const out: string[] = []
+    main({
+      run: (check) => ({ name: check.name, display: check.display, exitCode: 0, output: '' }),
+      tree: () => ({ commit: 'abc1234', dirty: false }), readTsconfig: () => null, stderr: () => {}, stdout: (s) => out.push(s),
+    }, ['--pr-body'])
+    expect(readGateResult(out.join(''))?.checks).toHaveLength(4)
+    expect(readGateResult('<summary>loop:gate JSON</summary>\n\n```json\n{"command":"gate","schemaVersion":1}\n```')).toBeNull()
   })
 
   it('parses no counts from a line that has none', () => {

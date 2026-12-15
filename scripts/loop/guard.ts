@@ -70,7 +70,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  EVIDENCE_SCHEMA_VERSION, formatEvidenceBlock, outputModeFlag, renderEvidence, resolveBase, treeState,
+  EVIDENCE_SCHEMA_VERSION, findEvidenceJson, formatEvidenceBlock, outputModeFlag, renderEvidence, resolveBase, treeState,
   type EvidenceResult, type OutputMode, type Verdict,
 } from './evidence.js'
 
@@ -1003,7 +1003,14 @@ export interface ScanStats {
 /** One finding in the GuardReport: its typed fields and its status. */
 export type GuardEntry = FindingDetail & { status: FindingStatus }
 
-/** `loop:guard`'s result object: every output form is rendered from this. */
+/**
+ * `loop:guard`'s result object: every output form is rendered from this. Each section holds the
+ * findings of one check, in the block's order, so a section can mix kinds: read `kind` before
+ * the other fields. `riskyAreas` holds `risky-area` and `risky-unclear`, `guardrailPaths` holds
+ * `guardrail-path` and `loop-script`, `migrations` and `destructive` several kinds each. A
+ * package added from outside the npm registry appears twice in `packagesAdded`: once as added
+ * (`nonRegistry: false`, ok or undeclared) and once as the violation (`nonRegistry: true`).
+ */
 export interface GuardReport extends EvidenceResult, Record<GuardSection, GuardEntry[]> {
   command: 'guard'
   /** The merge base compared against (full SHA). */
@@ -1014,6 +1021,14 @@ export interface GuardReport extends EvidenceResult, Record<GuardSection, GuardE
   }
   /** The plan given with --plan, or null when none was. */
   plan: { file: string; items: number; riskyAreas: RiskyArea[] } | null
+}
+
+/** The guard's result object from a PR body (see findEvidenceJson), or null. */
+export function readGuardReport(text: string): GuardReport | null {
+  const found = findEvidenceJson(text, 'guard') as Partial<GuardReport> | null
+  if (!found || typeof found.base !== 'string' || typeof found.scan !== 'object' || found.scan === null) return null
+  const sections: GuardSection[] = ['packagesAdded', 'crossAreaImports', 'layeringViolations', 'riskyAreas', 'guardrailPaths', 'migrations', 'destructive']
+  return sections.every((key) => Array.isArray(found[key])) ? (found as GuardReport) : null
 }
 
 /** The guard's result object, from which every output form is rendered. */
@@ -1192,7 +1207,8 @@ export function parseArgs(argv: string[]): { base?: string; plan?: string; mode:
     }
     if (flag !== '--base' && flag !== '--plan') throw new Error(`unknown argument: ${flag}`)
     const value = argv[++i]
-    if (!value) throw new Error(`${flag} needs a value`)
+    // A flag in a value's place (`--base --json`) is a missing value, not a ref named --json.
+    if (!value || value.startsWith('--')) throw new Error(`${flag} needs a value`)
     args[flag === '--base' ? 'base' : 'plan'] = value
   }
   return args

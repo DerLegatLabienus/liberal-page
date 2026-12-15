@@ -96,6 +96,14 @@ describe('result object: JSON and the PR-body form', () => {
     expect(findEvidenceJson('<summary>loop:gate JSON</summary>\n\n```json\n{"command":"gate"', 'gate')).toBeNull()
   })
 
+  it('takes the last copy that parses when the summary line occurs more than once', () => {
+    const quoted = 'The JSON sits under <summary>loop:gate JSON</summary>, see below.\n\n'
+    const older = { ...result, commit: 'old0000' }
+    const body = `${quoted}${formatEvidenceForPr(markdown, older)}\n\n${formatEvidenceForPr(markdown, result)}`
+    expect(findEvidenceJson(body, 'gate')).toEqual(result)
+    expect(findEvidenceJson(`${quoted}${formatEvidenceForPr(markdown, result)}`, 'gate')).toEqual(result)
+  })
+
   it('renders each output mode from the same object', () => {
     expect(renderEvidence('markdown', markdown, result)).toBe(markdown)
     expect(JSON.parse(renderEvidence('json', markdown, result))).toEqual(result)

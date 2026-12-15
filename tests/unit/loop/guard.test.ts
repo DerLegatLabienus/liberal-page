@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import {
   addedPackages,
   areaOf,
@@ -11,6 +11,8 @@ import {
   renderGuardBlock,
   renderGuardLines,
   parseArgs,
+  readGuardReport,
+  main as guardMain,
   isScannedFile,
   KNOWN_EXCEPTIONS,
   layeringViolation,
@@ -978,5 +980,38 @@ describe('parseArgs', () => {
     expect(() => parseArgs(['--verbose'])).toThrow(/unknown argument/)
     expect(() => parseArgs(['--base'])).toThrow(/needs a value/)
     expect(() => parseArgs(['--json', '--pr-body'])).toThrow(/at most one/)
+    expect(() => parseArgs(['--base', '--json'])).toThrow(/needs a value/)
+  })
+})
+
+describe('main: output modes (this repo, HEAD against itself)', () => {
+  const capture = async (argv: string[]) => {
+    const out: string[] = []
+    const spy = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => { out.push(String(chunk)); return true })
+    try {
+      return { code: await guardMain(argv), out: out.join('') }
+    } finally {
+      spy.mockRestore()
+    }
+  }
+
+  it('--json prints one JSON document, --pr-body the block and the same report', async () => {
+    const json = await capture(['--base', 'HEAD', '--json'])
+    expect(json.code).toBe(0)
+    const report = JSON.parse(json.out)
+    expect(report).toMatchObject({ schemaVersion: 1, command: 'guard', verdict: 'pass', guardrailPaths: [] })
+    const pr = await capture(['--base', 'HEAD', '--pr-body'])
+    expect(pr.code).toBe(0)
+    expect(findEvidenceBlock(pr.out, 'guard')).toBe(renderGuardBlock(report))
+    expect(readGuardReport(pr.out)).toEqual(report)
+  }, 60_000)
+
+  it('rejects two output flags with exit 2', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      expect((await capture(['--json', '--pr-body'])).code).toBe(2)
+    } finally {
+      err.mockRestore()
+    }
   })
 })

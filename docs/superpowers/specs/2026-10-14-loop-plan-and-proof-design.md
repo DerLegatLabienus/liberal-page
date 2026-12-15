@@ -318,10 +318,12 @@ fields. `loop:gate` adds `checks[]` (`name`, `cmd`, `verdict`, `exitCode`, `outc
 `summary` with the telling line and the counts parsed from it: tests passed, failed, skipped;
 lint errors and warnings; TypeScript errors). `loop:guard` adds `scan`, `plan` and one array per
 check (`packagesAdded`, `crossAreaImports`, `layeringViolations`, `riskyAreas`,
-`guardrailPaths`, `migrations`, `destructive`), each finding as typed fields plus its status.
+`guardrailPaths`, `migrations`, `destructive`), each finding as typed fields plus its status;
+a section can mix kinds (`riskyAreas` holds unclear plan items too), so readers check `kind`.
 The Markdown block, `--json` (that object, one JSON document) and `--pr-body` (the block, then
 the JSON in a collapsed `<details>`) are all rendered from the object, so they cannot disagree;
-`findEvidenceJson()` in `scripts/loop/evidence.ts` reads the object back out of a PR body. The
+`readGateResult()` and `readGuardReport()` read the typed object back out of a PR body (the last
+one there, through `findEvidenceJson()` in `scripts/loop/evidence.ts`). The
 marker, the verdict line and the exit codes did not change.
 
 A prototype of the first two was built and discarded on 2026-10-10. The proof worked end to end

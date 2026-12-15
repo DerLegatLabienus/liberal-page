@@ -17,7 +17,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  EVIDENCE_SCHEMA_VERSION, formatEvidenceBlock, outputModeFlag, renderEvidence, treeState,
+  EVIDENCE_SCHEMA_VERSION, findEvidenceJson, formatEvidenceBlock, outputModeFlag, renderEvidence, treeState,
   type EvidenceResult, type OutputMode, type Verdict,
 } from './evidence.js'
 
@@ -170,7 +170,7 @@ export interface GateCheckEntry {
   name: CheckName
   cmd: string
   verdict: Verdict
-  /** The process exit status; null when it could not start or was killed. */
+  /** The process exit status; null when it could not start, timed out or was killed. */
   exitCode: number | null
   outcome: CheckOutcome
   summary: GateSummary
@@ -226,7 +226,12 @@ export function parseSummary(name: CheckName, text: string): Omit<GateSummary, '
 
 /** The result-object entry for one check run. */
 export function checkEntry(result: CheckResult): GateCheckEntry {
-  const base = { name: result.name, cmd: result.display, verdict: (result.exitCode === 0 ? 'pass' : 'fail') as Verdict, exitCode: result.exitCode }
+  // A check that did not finish fails whatever its exit status, as its block line says.
+  const finished = !result.timedOut && !result.error && !result.signal
+  const base = {
+    name: result.name, cmd: result.display,
+    verdict: (finished && result.exitCode === 0 ? 'pass' : 'fail') as Verdict, exitCode: result.exitCode,
+  }
   // Same precedence as before the result object: a timeout also sets error and signal.
   if (result.timedOut) {
     return { ...base, outcome: 'timed-out', summary: { text: `timed out after ${CHECK_TIMEOUT_MS / 60_000} min` } }
@@ -262,6 +267,12 @@ export function checkLine(result: CheckResult): string {
 /** Pass only when there were checks and every one exited 0. */
 export function gateVerdict(results: CheckResult[]): Verdict {
   return results.length > 0 && results.every((r) => r.exitCode === 0) ? 'pass' : 'fail'
+}
+
+/** The gate's result object from a PR body (see findEvidenceJson), or null. */
+export function readGateResult(text: string): GateResult | null {
+  const found = findEvidenceJson(text, 'gate')
+  return found && Array.isArray((found as Partial<GateResult>).checks) ? (found as GateResult) : null
 }
 
 /** The gate's result object, from which every output form is rendered. */
