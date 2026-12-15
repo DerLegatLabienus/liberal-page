@@ -131,6 +131,15 @@ branches, no PRs, no worktrees. A cloud session that was given a branch to devel
 instead; the developer merges it. Never run `superpowers:using-git-worktrees` or
 `superpowers:finishing-a-development-branch` here, even when another skill hands off to them.
 
+**Cloud sessions.** A cloud session starts on a branch the harness names (`claude/…`) and
+pushes only there unless this file says otherwise; this rule says otherwise. Commit on that
+branch as you work. When the change is done, finish it on `master` like any trunk-lane change:
+`git fetch origin master`, then `git checkout -B master origin/master && git merge --no-ff
+<session-branch>`, resolve any conflicts, run the gate on the merged result, and push `master`.
+The tier's auto-push rule is unchanged: trivial/fix and feature changes merge and push without
+asking; a risky change stops and asks first. The session branch stays on GitHub (a cloud session
+cannot delete branches); name it in the report.
+
 **PR lane — unattended work only** (the loop: `npm run loop:next` picks the next issue from the
 backlog, `scripts/loop/PROMPT.md` is its instructions). It only ever opens a pull request or pushes to its
 own PR branch, and never pushes to `master` or merges. Anything larger than `size:S` gets a plan
