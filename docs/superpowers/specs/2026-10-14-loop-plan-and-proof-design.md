@@ -324,7 +324,9 @@ The Markdown block, `--json` (that object, one JSON document) and `--pr-body` (t
 the JSON in a collapsed `<details>`) are all rendered from the object, so they cannot disagree;
 `readGateResult()` and `readGuardReport()` read the typed object back out of a PR body (the last
 one there, through `findEvidenceJson()` in `scripts/loop/evidence.ts`). The
-marker, the verdict line and the exit codes did not change.
+marker, the verdict line and the exit codes did not change. Nothing calls the JSON yet: no loop run passes
+`--pr-body`, and only the tests call the readers. They wait for #45, which wires the blocks
+into the loop's PR bodies (`PROMPT.md`).
 
 A prototype of the first two was built and discarded on 2026-10-10. The proof worked end to end
 in a throwaway copy of the repo: a real fix was reported as proved (1 failed and 2 passed on
