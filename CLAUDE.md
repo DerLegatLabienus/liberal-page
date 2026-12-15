@@ -127,8 +127,7 @@ Solo developer. Two lanes; full design in
 rule for this repo** — there is no worktree or merge-at-session-end rule.
 
 **Trunk lane — any session the developer is driving.** Work **directly on `master`**: no feature
-branches, no PRs, no worktrees. A cloud session that was given a branch to develop on pushes to that branch
-instead; the developer merges it. Never run `superpowers:using-git-worktrees` or
+branches, no PRs, no worktrees (a cloud session follows **Cloud sessions** below). Never run `superpowers:using-git-worktrees` or
 `superpowers:finishing-a-development-branch` here, even when another skill hands off to them.
 
 **Cloud sessions.** A cloud session starts on a branch the harness names (`claude/…`) and
