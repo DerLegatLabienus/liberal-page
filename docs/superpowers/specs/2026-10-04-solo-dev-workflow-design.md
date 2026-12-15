@@ -383,6 +383,25 @@ through the loop's review pass below.
 Every decision here is cheap to reverse (a dashboard toggle, a workflow file, a rules paragraph),
 so none is recorded as an ADR.
 
+### Loop branch names (added 2026-12-15)
+
+The cloud session the loop runs in may put it on a branch of the harness's own naming
+(`claude/<random-words>`) and allow pushes only there. Such a name says nothing about the work,
+and the picker does not recognise it as a loop branch (it then relies on the `loop` label alone).
+Renaming is therefore a fixed step of a loop PR's life, done in code, not left to the agent:
+
+- `npm run loop:branch -- <pr>` (`scripts/loop/branch.ts`) builds `<type>/<issue>-slug` from the
+  PR title (`<type>(<scope>): <subject> (#<issue>)`; slug = first four meaningful ASCII words of
+  the subject) and renames the branch with GitHub's REST `POST branches/{branch}/rename`. GitHub
+  moves the open PR to the new name. A branch already of that shape is left alone; a taken name
+  gets `-2` … `-9`; a `-blocked` suffix is kept.
+- It acts only on an open PR opened by the owner from a branch in this repository, never the
+  default branch, and exits 2 for anything else.
+- Lifecycle: run right after the PR is opened (build step 7), and again at the end of a review
+  pass, after its push, so a PR that missed the first call is named without moving the branch
+  the pass pushes to. A failed branch lookup other than 404 stops the command rather than
+  counting as a free name.
+
 ## Testing Decisions
 
 A good test here checks behaviour a person would notice — which item the loop would take, which

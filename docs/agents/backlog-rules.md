@@ -104,7 +104,10 @@ built.
 - The loop never changes `size:` or priority labels: size decides whether an issue needs a
   plan.
 - Its branch is `<type>/<number>-slug`; its PR title ends `(#<number>)` and its body says
-  `Closes #<number>`, or `Refs #<number>` when only part of the issue is done.
+  `Closes #<number>`, or `Refs #<number>` when only part of the issue is done. When the cloud
+  session hands the loop a branch of its own naming (`claude/…`), `npm run loop:branch` renames
+  it from the PR title right after the PR is opened, and again at the end of a review pass (after its push)
+  for any PR that missed it.
 - When blocked it posts one `### loop — blocked` comment and swaps `ready-for-agent` for
   `needs-info`. To retry, answer in a comment, put `ready-for-agent` back and remove
   `needs-info`.
