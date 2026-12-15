@@ -158,6 +158,17 @@ under the developer's account says so in its last line. GitHub has no threaded r
 issue comments, so the reply is one new comment that links to each comment it answers; an inline
 review comment is answered in its own thread.
 
+**Link every pull request and its issue both ways — both lanes, every PR.** A hard rule:
+- the PR body names its issue: `Closes #<n>`, or `Refs #<n>` when it does only part of it (a PR
+  with no issue says so in its body);
+- when the PR opens, a comment is posted on the issue that links the PR, in the same sitting (a
+  developer session may also add the link to the issue body; the loop never edits issue bodies);
+- a PR that replaces another (closed, reopened under a new number) gets the same comment, so the
+  issue always points at the live PR;
+- reporting the work as done in a session means giving the PR link, not only the issue's.
+
+A PR without both links is not done.
+
 **Classify every change before starting, and say which tier it is:**
 
 | Tier | Covers | Paperwork | Before push |
