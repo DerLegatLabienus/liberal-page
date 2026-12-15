@@ -27,9 +27,11 @@
 //   paths (import, export-from, import(), vi.mock, vi.doMock, vi.importActual and friends) and
 //   how names are grouped into import statements are ignored. A deleted test file passes only
 //   when its tests moved unchanged into a test file new on the branch: the same lines, shifted
-//   by one indent, with every name it imported, and nothing else in that file but imports and
-//   `describe('x', () => {` / `})` wrapper lines (see movedTestFiles); a block holding a
-//   file-scoped call (vi.mock, vi.hoisted) cannot move. Any change to test infrastructure fails: non-test files under tests/,
+//   by one indent, each file in its own `describe('x', () => {` / `})`, and nothing else in that
+//   file but those wrappers and exactly the moved files' imports, same names from the same
+//   modules (see movedTestFiles). A block holding a file-scoped call (vi.mock, vi.hoisted) or a
+//   multi-line template literal cannot move. Git may report such a move as a rename; a renamed
+//   test file whose logic changed is split into a deletion and a new file before this check. Any change to test infrastructure fails: non-test files under tests/,
 //   vitest.config.ts, src/test-setup.ts, src/__mocks__/** and any *.snap.
 // - An explicit `--base` is reduced to its merge base with HEAD (see resolveBase), so the checkout,
 //   the file reads and the diff all use the branch point.
@@ -332,64 +334,155 @@ function minus(a: string[], b: string[]): string[] {
   })
 }
 
-/** A line that only opens or closes a wrapper around moved tests: `describe('x', () => {` or `})`. */
-const WRAPPER_LINE = /^\s*(describe\(\s*(['"`])[^'"`\n]*\2\s*,\s*\(\)\s*=>\s*\{|\}\)\s*;?)$/
+/** Opens a wrapper around moved tests: `describe('name', () => {` with a plain quoted name. */
+const WRAPPER_OPEN = /^(\s*)describe\(\s*(?:'[^'\\\n]*'|"[^"\\\n]*")\s*,\s*\(\)\s*=>\s*\{$/
+/** Closes a wrapper: `})`. */
+const WRAPPER_CLOSE = /^(\s*)\}\)\s*;?$/
 /** Calls whose effect is the whole file, so a block holding one cannot move into another file. */
 const FILE_SCOPED = /\bvi\.(mock|doMock|unmock|doUnmock|hoisted)\b/
 
-/** Where `block` sits in `lines` as a contiguous run, every line shifted by one whitespace prefix. */
-function findShifted(lines: string[], block: string[], used: boolean[]): number {
-  for (let i = 0; i + block.length <= lines.length; i++) {
-    if (!lines[i].endsWith(block[0])) continue
-    const prefix = lines[i].slice(0, lines[i].length - block[0].length)
-    if (!/^\s*$/.test(prefix)) continue
-    let ok = true
-    for (let k = 0; k < block.length && ok; k++) ok = !used[i + k] && lines[i + k] === prefix + block[k]
-    if (ok) return i
-  }
-  return -1
+/** True when a line opens or closes a template literal (an odd number of unescaped backticks). */
+const spansTemplate = (line: string) => (line.match(/(?<!\\)`/g)?.length ?? 0) % 2 === 1
+
+/** A module path as one name for every file: relative paths resolved from `file`, extension dropped. */
+function resolveModule(spec: string, file: string): string {
+  if (!spec.startsWith('.')) return spec
+  return path.posix.normalize(path.posix.join(path.posix.dirname(file), spec)).replace(/\.(tsx?|jsx?|mjs|cjs)$/, '')
 }
 
 /**
- * Deleted test files whose tests moved, unchanged, into a test file new on the branch: the
- * deleted file's body (its imports aside) appears in the new file as one contiguous block, shifted
- * by a single whitespace prefix, and every name it imported is imported there too. A new file that
- * receives moved tests may hold nothing else: imports, the moved blocks and wrapper lines
- * (`describe('x', () => {` / `})`) only. Fails closed: a block with a file-scoped call
- * (`vi.mock`, `vi.hoisted`, ...) or a receiving file with any other line moves nothing.
+ * Every name a test file imports, with the module it comes from: `a from src/x`, `default as b
+ * from react`, `side-effect import from ./setup`. Type-only marks are dropped (types leave no trace
+ * at run time), so `type a` and `a` from one module are the same import.
+ */
+function importPairs(text: string, file: string): string[] {
+  const out = new Set<string>()
+  for (const m of text.matchAll(/^[ \t]*(import|export)(\s[^;'"]*?\bfrom)\s*(['"])([^'"\n]*)\3/gm)) {
+    const mod = resolveModule(m[4], file)
+    const { bindings } = splitImports(`${m[1]} ${tidyClause(m[2])} <path>`)
+    for (const b of bindings) out.add(`${b.replace(/^(export )?type /, '$1')} from ${mod}`)
+  }
+  for (const m of text.matchAll(/^[ \t]*import\s*(['"])([^'"\n]*)\1/gm)) out.add(`${SIDE_EFFECT} from ${resolveModule(m[2], file)}`)
+  return [...out].sort()
+}
+
+interface Receiver { path: string; imports: string[]; lines: string[]; used: boolean[]; got: string[] }
+
+/**
+ * Places `block` in the receiver: one contiguous run, every line shifted by one whitespace prefix,
+ * directly between its own unused `describe('x', () => {` and `})` lines, both indented less than
+ * the block. Marks those lines used and returns true, or returns false and marks nothing.
+ */
+function placeBlock(t: Receiver, block: string[]): boolean {
+  const n = block.length
+  for (let i = 1; i + n < t.lines.length; i++) {
+    if (!t.lines[i].endsWith(block[0])) continue
+    const prefix = t.lines[i].slice(0, t.lines[i].length - block[0].length)
+    if (!/^\s+$/.test(prefix)) continue
+    let ok = true
+    for (let k = 0; k < n && ok; k++) ok = !t.used[i + k] && t.lines[i + k] === prefix + block[k]
+    if (!ok) continue
+    const open = WRAPPER_OPEN.exec(t.lines[i - 1])
+    const close = WRAPPER_CLOSE.exec(t.lines[i + n])
+    if (!open || !close || t.used[i - 1] || t.used[i + n] || open[1] !== close[1]) continue
+    if (!prefix.startsWith(open[1]) || prefix.length <= open[1].length) continue
+    for (let k = i - 1; k <= i + n; k++) t.used[k] = true
+    return true
+  }
+  return false
+}
+
+/**
+ * Deleted test files whose tests moved, unchanged, into a test file new on the branch (the
+ * entries must already have split renames, see splitRenamedMerges). Each deleted file's body (its
+ * imports aside) sits in the new file as one contiguous block, shifted by one whitespace prefix,
+ * directly inside its own `describe('x', () => {` / `})` pair, so its hooks stay its own. The new
+ * file holds nothing else beyond outer wrapper lines, and imports exactly what the moved files
+ * imported together: the same names from the same modules, nothing added. Fails closed: a block
+ * with a file-scoped call (`vi.mock`, `vi.hoisted`, ...) or a multi-line template literal (an
+ * indent would change its text) never moves, and a receiving file that breaks any rule moves
+ * nothing.
  */
 export function movedTestFiles(entries: RefactorTestEntry[]): { moved: Map<string, string>; problems: string[] } {
   const moved = new Map<string, string>()
   const problems: string[] = []
-  const targets = entries
+  const targets: Receiver[] = entries
     .filter((e) => e.baseText === null && e.headText !== null)
     .map((e) => {
-      const s = splitImports(normaliseTestText(e.headText as string))
-      return { path: e.path, bindings: new Set(s.bindings), lines: s.body, used: s.body.map(() => false), got: [] as string[] }
+      const body = splitImports(normaliseTestText(e.headText as string)).body
+      return { path: e.path, imports: importPairs(e.headText as string, e.path), lines: body, used: body.map(() => false), got: [] }
     })
+  const importsOf = new Map<string, string[]>()
   for (const e of entries) {
     if (e.headText !== null || e.baseText === null) continue
-    const src = splitImports(normaliseTestText(e.baseText))
-    if (src.body.length === 0 || src.body.some((l) => FILE_SCOPED.test(l))) continue
-    for (const t of targets) {
-      const covered = src.bindings.every((b) => t.bindings.has(b) || (b.startsWith('type ') && t.bindings.has(b.slice(5))))
-      if (!covered) continue
-      const at = findShifted(t.lines, src.body, t.used)
-      if (at === -1) continue
-      for (let k = 0; k < src.body.length; k++) t.used[at + k] = true
-      t.got.push(e.path)
-      moved.set(e.path, t.path)
-      break
-    }
+    const body = splitImports(normaliseTestText(e.baseText)).body
+    if (body.length === 0 || body.some((l) => FILE_SCOPED.test(l) || spansTemplate(l))) continue
+    importsOf.set(e.path, importPairs(e.baseText, e.path))
+    const t = targets.find((x) => placeBlock(x, body))
+    if (!t) continue
+    t.got.push(e.path)
+    moved.set(e.path, t.path)
   }
   for (const t of targets) {
     if (t.got.length === 0) continue
-    const extra = t.lines.find((l, i) => !t.used[i] && !WRAPPER_LINE.test(l))
-    if (extra === undefined) continue
-    problems.push(`\`${t.path}\`: receives moved tests but also adds \`${clip(extra)}\``)
+    const want = [...new Set(t.got.flatMap((p) => importsOf.get(p) ?? []))].sort()
+    const extra = t.lines.find((l, i) => !t.used[i] && !WRAPPER_OPEN.test(l) && !WRAPPER_CLOSE.test(l))
+    const added = minus(t.imports, want)
+    const missing = minus(want, t.imports)
+    let why: string | null = null
+    if (extra !== undefined) why = `also adds \`${clip(extra)}\``
+    else if (added.length || missing.length) {
+      why = `imports differ from the moved files' (${[
+        ...(added.length ? [`added ${added.map((x) => `\`${x}\``).join(', ')}`] : []),
+        ...(missing.length ? [`missing ${missing.map((x) => `\`${x}\``).join(', ')}`] : []),
+      ].join('; ')})`
+    }
+    if (why === null) continue
+    problems.push(`\`${t.path}\`: receives moved tests but ${why}`)
     for (const p of t.got) moved.delete(p)
   }
   return { moved, problems }
+}
+
+/** The first change in a test file's logic between base and HEAD, or null when there is none. */
+function logicProblem(e: RefactorTestEntry & { baseText: string; headText: string }): string | null {
+  const base = splitImports(normaliseTestText(e.baseText))
+  const head = splitImports(normaliseTestText(e.headText))
+  const removed = minus(base.bindings, head.bindings)
+  const added = minus(head.bindings, base.bindings)
+  if (removed.length || added.length) {
+    const show = (b: string) => (b === SIDE_EFFECT ? b : `\`${b}\``)
+    const parts = [
+      ...(removed.length ? [`removed ${removed.map(show).join(', ')}`] : []),
+      ...(added.length ? [`added ${added.map(show).join(', ')}`] : []),
+    ]
+    return `\`${e.path}\`: imported names changed: ${parts.join(', ')}`
+  }
+  const a = base.body
+  const b = head.body
+  const n = Math.max(a.length, b.length)
+  for (let i = 0; i < n; i++) {
+    if (a[i] !== b[i]) {
+      const was = a[i] === undefined ? '(nothing)' : `\`${clip(a[i])}\``
+      const now = b[i] === undefined ? '(nothing)' : `\`${clip(b[i])}\``
+      return `\`${e.path}\`: test logic changed: ${was} became ${now}`
+    }
+  }
+  return null
+}
+
+const isRenamedPair = (e: RefactorTestEntry): e is RefactorTestEntry & { oldPath: string; baseText: string; headText: string } =>
+  e.oldPath !== undefined && e.baseText !== null && e.headText !== null
+
+/**
+ * Git's rename detection can pair a deleted test file with the new file its tests moved into.
+ * Such a pair whose logic differs is split back into a deleted file and a new one, so
+ * movedTestFiles can judge it. A rename with unchanged logic stays as it is.
+ */
+export function splitRenamedMerges(entries: RefactorTestEntry[]): RefactorTestEntry[] {
+  return entries.flatMap((e) => (isRenamedPair(e) && logicProblem(e) !== null
+    ? [{ path: e.oldPath, baseText: e.baseText, headText: null }, { path: e.path, baseText: null, headText: e.headText }]
+    : [e]))
 }
 
 /**
@@ -397,37 +490,16 @@ export function movedTestFiles(entries: RefactorTestEntry[]): { moved: Map<strin
  * test file whose tests moved unchanged into a new test file (see movedTestFiles) is no problem.
  */
 export function compareRefactorTests(entries: RefactorTestEntry[]): string[] {
-  const { moved, problems } = movedTestFiles(entries)
+  const { moved, problems } = movedTestFiles(splitRenamedMerges(entries))
   for (const e of entries) {
     if (e.baseText === null) continue // a new test file: adding tests changes no existing logic
     if (e.headText === null) {
       if (!moved.has(e.path)) problems.push(`\`${e.path}\`: test file deleted`)
       continue
     }
-    const base = splitImports(normaliseTestText(e.baseText))
-    const head = splitImports(normaliseTestText(e.headText))
-    const removed = minus(base.bindings, head.bindings)
-    const added = minus(head.bindings, base.bindings)
-    if (removed.length || added.length) {
-      const show = (b: string) => (b === SIDE_EFFECT ? b : `\`${b}\``)
-      const parts = [
-        ...(removed.length ? [`removed ${removed.map(show).join(', ')}`] : []),
-        ...(added.length ? [`added ${added.map(show).join(', ')}`] : []),
-      ]
-      problems.push(`\`${e.path}\`: imported names changed: ${parts.join(', ')}`)
-      continue
-    }
-    const a = base.body
-    const b = head.body
-    const n = Math.max(a.length, b.length)
-    for (let i = 0; i < n; i++) {
-      if (a[i] !== b[i]) {
-        const was = a[i] === undefined ? '(nothing)' : `\`${clip(a[i])}\``
-        const now = b[i] === undefined ? '(nothing)' : `\`${clip(b[i])}\``
-        problems.push(`\`${e.path}\`: test logic changed: ${was} became ${now}`)
-        break
-      }
-    }
+    if (isRenamedPair(e) && moved.has(e.oldPath)) continue
+    const p = logicProblem(e as RefactorTestEntry & { baseText: string; headText: string })
+    if (p) problems.push(p)
   }
   return problems
 }
@@ -643,10 +715,11 @@ async function prove(repo: string, args: Args, scratch: Scratch): Promise<{ verd
       ...logic,
     ]
     const flagged = new Set(logic.map((p) => p.slice(1, p.indexOf('`', 1))))
-    const files = entries
+    const split = splitRenamedMerges(entries)
+    const files = split
       .filter((e) => e.headText !== null && e.baseText !== null && !flagged.has(e.path))
       .map((e) => ({ path: e.path, note: 'test logic unchanged' }))
-    for (const [from, to] of movedTestFiles(entries).moved) {
+    for (const [from, to] of movedTestFiles(split).moved) {
       files.push({ path: from, note: `tests moved unchanged into \`${to}\`` })
     }
     if (problems.length > 0) {
