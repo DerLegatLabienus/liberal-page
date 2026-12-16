@@ -43,7 +43,7 @@ You are working on the **background data pipeline** of the liberal-page project.
 
 ## Backend layer specialties
 
-- Express 5 + `tsx` runtime — no TypeScript compile step; types are checked separately with `npx tsc --noEmit`
+- Express 5 + `tsx` runtime — no TypeScript compile step; types are checked separately with `npm run typecheck`
 - All route files use `express.Router()` and are mounted in `server/index.ts`
 - Shared types live in `src/types.ts` — never duplicate them in server files
 - CORS allowed origins: `CORS_ORIGIN` env var (comma-separated); defaults to `http://localhost:5173`

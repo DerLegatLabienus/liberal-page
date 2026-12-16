@@ -6,7 +6,8 @@ import type { Bill } from '../../src/types'
 export type BillEntity = typeof bills.$inferInsert
 
 export interface BillPollUpdate {
-  status: string | null
+  /** Left out when the status did not change: the column is NOT NULL, so null is never written. */
+  status?: string
   hasNewData: boolean
   lastPolledAt: Date | null
 }

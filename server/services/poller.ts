@@ -97,7 +97,7 @@ async function pollBills(): Promise<boolean> {
       }
       // Targeted update: only mutate status/hasNewData/lastPolledAt — leaves knessetNumber intact
       await billsRepo.update(bill.id, {
-        status: changed ? newStatus : (bill.status ?? null),
+        ...(changed ? { status: newStatus as string } : {}),
         hasNewData: changed ? true : (bill.hasNewData ?? false),
         lastPolledAt: new Date(),
       })

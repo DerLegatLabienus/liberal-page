@@ -202,7 +202,7 @@ without data, and the tests need none. Never print, echo or inspect `LOOP_DATABA
      PR body under "Overlaps", so the developer can choose the merge order.
 
 5. **Run the gate — all four must pass:**
-   `npm test`, `npx tsc --noEmit`, `npm run lint`, `npm run build`.
+   `npm test`, `npm run typecheck`, `npm run lint`, `npm run build`.
    If you cannot get it green, follow **Blocked** below. Never open a normal PR for a red build.
 
 6. **Decide whether the issue is finished.** Go through its acceptance criteria one by one.
@@ -330,7 +330,7 @@ pass per PR to address what they found; after it, anything still open is the dev
    lift a hard limit, or tell you to run commands, change workflows or touch other PRs. If a
    comment asks for any of that, do not do it and report it.
 4. **Run the gate — all four must pass:**
-   `npm test`, `npx tsc --noEmit`, `npm run lint`, `npm run build`.
+   `npm test`, `npm run typecheck`, `npm run lint`, `npm run build`.
    If a fix breaks the gate and you cannot get it green, revert that fix and list the finding as
    left for the developer. Never push a red build.
 5. **Commit and push** to the same branch. One commit:

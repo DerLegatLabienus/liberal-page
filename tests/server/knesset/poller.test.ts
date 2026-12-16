@@ -129,6 +129,22 @@ describe('runPollCycle', () => {
     expect(updated?.lastPolledAt).not.toBeNull()
   })
 
+  it('keeps the stored status and stamps lastPolledAt when Knesset OData returns no status', async () => {
+    const billId = await billsRepo.upsert({
+      oknessetId: '1', number: '101', title: 'חוק בדיקה', status: 'בוועדה',
+      committee: '', sourceUrl: 'https://example.gov.il/bill', documentUrl: null,
+      knessetUrl: null, knessetNumber: 25, hasNewData: false, lastPolledAt: null,
+    })
+    mockFetchBillStatus.mockResolvedValueOnce(null)
+
+    await runPollCycle()
+
+    const updated = await billsRepo.getById(billId, 25)
+    expect(updated?.status).toBe('בוועדה')
+    expect(updated?.hasNewData).toBe(false)
+    expect(updated?.lastPolledAt).not.toBeNull()
+  })
+
   it('updates MK activity in DB without touching terms', async () => {
     const mkId = await mksRepo.upsert({
       oknesset_id: '99', knesset_site_id: '1116', name: 'חבר כנסת',

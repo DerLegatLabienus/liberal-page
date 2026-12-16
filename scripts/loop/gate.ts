@@ -2,7 +2,7 @@
 // result as one evidence block, so a PR carries gate results produced by a script.
 // Usage: npm run -s loop:gate [-- --json | --pr-body]
 //
-// All four checks run even when one fails: `npm test`, `npx tsc --noEmit`, `npm run lint`,
+// All four checks run even when one fails: `npm test`, `npm run -s typecheck`, `npm run lint`,
 // `npm run build`. stdout carries only the result (see evidence.ts): the Markdown block by
 // default, `--json` one JSON document (GateResult), `--pr-body` the block followed by the JSON
 // in a collapsed section. All three are rendered from one GateResult. Progress and the last lines
@@ -13,7 +13,6 @@
 //             2 = the gate could not run (an unknown argument, or git could not report the
 //             commit).
 import { spawnSync } from 'node:child_process'
-import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -31,7 +30,8 @@ export interface GateCheck {
 
 export const GATE_CHECKS: readonly GateCheck[] = [
   { name: 'test', display: 'npm test' },
-  { name: 'tsc', display: 'npx tsc --noEmit' },
+  // server/ and scripts/; src/ is type-checked by the build (`tsc -b`).
+  { name: 'tsc', display: 'npm run -s typecheck' },
   { name: 'lint', display: 'npm run lint' },
   { name: 'build', display: 'npm run build' },
 ]
@@ -42,12 +42,6 @@ export const TAIL_LINES = 20
 export const MAX_LINE_CHARS = 200
 /** A check that runs longer than this is killed and reported as timed out. */
 export const CHECK_TIMEOUT_MS = 20 * 60 * 1000
-/**
- * Added to tsc's line while the root tsconfig.json has `"files": []` and no `include` (#20):
- * `npx tsc --noEmit` then checks nothing, and a bare "no errors" would mislead.
- */
-export const TSC_NO_FILES_NOTE = 'root tsconfig checks no files — #20'
-
 export interface CheckResult {
   name: CheckName
   display: string
@@ -61,7 +55,7 @@ export interface CheckResult {
   signal?: string
   /** Set when the process was killed for running past CHECK_TIMEOUT_MS. */
   timedOut?: boolean
-  /** Context appended to the telling line in brackets (e.g. TSC_NO_FILES_NOTE). */
+  /** Context appended to the telling line in brackets. */
   note?: string
 }
 
@@ -174,7 +168,7 @@ export interface GateCheckEntry {
   exitCode: number | null
   outcome: CheckOutcome
   summary: GateSummary
-  /** Context the block adds in brackets after the telling line (e.g. TSC_NO_FILES_NOTE). */
+  /** Context the block adds in brackets after the telling line. */
   note?: string
 }
 
@@ -309,23 +303,6 @@ export function failureTail(output: string, n: number = TAIL_LINES): string {
   return lines.slice(-n).join('\n')
 }
 
-/**
- * TSC_NO_FILES_NOTE when the root tsconfig.json (its text, or null if unreadable) has
- * `"files": []` and no `include`, so `npx tsc --noEmit` checks nothing; otherwise undefined.
- */
-export function tscNote(tsconfigText: string | null): string | undefined {
-  if (tsconfigText === null) return undefined
-  let config: unknown
-  try {
-    config = JSON.parse(tsconfigText)
-  } catch {
-    return undefined
-  }
-  if (typeof config !== 'object' || config === null) return undefined
-  const { files, include } = config as { files?: unknown; include?: unknown }
-  return Array.isArray(files) && files.length === 0 && include === undefined ? TSC_NO_FILES_NOTE : undefined
-}
-
 /** Large enough that a noisy test run is never cut off (the default ~1 MiB kills the child). */
 const MAX_BUFFER = 64 * 1024 * 1024
 
@@ -351,19 +328,9 @@ function runCheck(check: GateCheck): CheckResult {
   }
 }
 
-function readRootTsconfig(): string | null {
-  try {
-    return fs.readFileSync('tsconfig.json', 'utf8')
-  } catch {
-    return null
-  }
-}
-
 export interface GateDeps {
   run: (check: GateCheck) => CheckResult
   tree: () => { commit: string; dirty: boolean }
-  /** The root tsconfig.json's text, or null; read at run time for the tsc note. */
-  readTsconfig: () => string | null
   stderr: (text: string) => void
   stdout: (text: string) => void
 }
@@ -371,7 +338,6 @@ export interface GateDeps {
 const defaultDeps: GateDeps = {
   run: runCheck,
   tree: () => treeState(),
-  readTsconfig: readRootTsconfig,
   stderr: (text) => console.error(text),
   stdout: (text) => { process.stdout.write(text) },
 }
@@ -389,7 +355,7 @@ export function parseGateArgs(argv: readonly string[]): OutputMode {
 }
 
 export function main(deps: GateDeps = defaultDeps, argv: readonly string[] = []): number {
-  const { run, tree, readTsconfig, stderr, stdout } = deps
+  const { run, tree, stderr, stdout } = deps
   let mode: OutputMode
   try {
     mode = parseGateArgs(argv)
@@ -411,10 +377,6 @@ export function main(deps: GateDeps = defaultDeps, argv: readonly string[] = [])
   for (const check of GATE_CHECKS) {
     stderr(`loop:gate: running ${check.display} ...`)
     const result = run(check)
-    if (check.name === 'tsc') {
-      const note = tscNote(readTsconfig())
-      if (note) result.note = note
-    }
     results.push(result)
     if (result.exitCode !== 0) {
       const why = result.timedOut

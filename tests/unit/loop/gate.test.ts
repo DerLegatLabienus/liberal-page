@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
   GATE_CHECKS,
-  TSC_NO_FILES_NOTE,
   buildGateBlock,
   checkLine,
   failureTail,
@@ -16,7 +15,6 @@ import {
   renderCheckLine,
   renderGateBlock,
   tellingLine,
-  tscNote,
   type CheckResult,
 } from '../../../scripts/loop/gate'
 import { findEvidenceBlock, findEvidenceJson } from '../../../scripts/loop/evidence'
@@ -30,7 +28,7 @@ const NPM_TRAILER = [
 describe('GATE_CHECKS', () => {
   it('is the four gate commands, in order', () => {
     expect(GATE_CHECKS.map((c) => c.display)).toEqual([
-      'npm test', 'npx tsc --noEmit', 'npm run lint', 'npm run build',
+      'npm test', 'npm run -s typecheck', 'npm run lint', 'npm run build',
     ])
     expect(GATE_CHECKS.map((c) => c.name)).toEqual(['test', 'tsc', 'lint', 'build'])
   })
@@ -206,8 +204,8 @@ describe('checkLine and gateVerdict', () => {
   })
 
   it('appends a check\'s note to its telling line', () => {
-    expect(checkLine({ name: 'tsc', display: 'npx tsc --noEmit', exitCode: 0, output: '', note: TSC_NO_FILES_NOTE }))
-      .toBe('- tsc (`npx tsc --noEmit`): pass — no errors (root tsconfig checks no files — #20)')
+    expect(checkLine({ name: 'tsc', display: 'npm run -s typecheck', exitCode: 0, output: '', note: 'a note' }))
+      .toBe('- tsc (`npm run -s typecheck`): pass — no errors (a note)')
   })
 
   it('reports a check that could not start or was killed', () => {
@@ -228,7 +226,7 @@ describe('checkLine and gateVerdict', () => {
 describe('buildGateBlock', () => {
   const results: CheckResult[] = [
     { name: 'test', display: 'npm test', exitCode: 0, output: '      Tests  4 passed (4)\n' },
-    { name: 'tsc', display: 'npx tsc --noEmit', exitCode: 0, output: '' },
+    { name: 'tsc', display: 'npm run -s typecheck', exitCode: 0, output: '' },
     { name: 'lint', display: 'npm run lint', exitCode: 1, output: '\n\n✖ 1 problem (1 error, 0 warnings)\n\n' },
     { name: 'build', display: 'npm run build', exitCode: 0, output: '✓ built in 1s\n' },
   ]
@@ -240,7 +238,7 @@ describe('buildGateBlock', () => {
       '**loop:gate: FAIL**',
       '- commit: `abc1234` (uncommitted changes present)',
       '- test (`npm test`): pass — Tests 4 passed (4)',
-      '- tsc (`npx tsc --noEmit`): pass — no errors',
+      '- tsc (`npm run -s typecheck`): pass — no errors',
       '- lint (`npm run lint`): FAIL (exit 1) — ✖ 1 problem (1 error, 0 warnings)',
       '- build (`npm run build`): pass — ✓ built in 1s',
     ])
@@ -270,21 +268,6 @@ describe('failureTail', () => {
   })
 })
 
-describe('tscNote', () => {
-  it('flags a root tsconfig with empty files and no include (today\'s state, #20)', () => {
-    expect(tscNote(JSON.stringify({ files: [], references: [{ path: './tsconfig.app.json' }] }))).toBe(TSC_NO_FILES_NOTE)
-    expect(TSC_NO_FILES_NOTE).toBe('root tsconfig checks no files — #20')
-  })
-
-  it('says nothing when the root tsconfig includes files, or cannot be read', () => {
-    expect(tscNote(JSON.stringify({ files: [], include: ['src'] }))).toBeUndefined()
-    expect(tscNote(JSON.stringify({ compilerOptions: {} }))).toBeUndefined()
-    expect(tscNote(JSON.stringify({ files: ['a.ts'] }))).toBeUndefined()
-    expect(tscNote('{ not json')).toBeUndefined()
-    expect(tscNote(null)).toBeUndefined()
-  })
-})
-
 describe('main', () => {
   it('runs all four checks when the second fails, prints the block, sends the tail to stderr, returns 1', () => {
     const called: string[] = []
@@ -299,7 +282,6 @@ describe('main', () => {
     const code = main({
       run,
       tree: () => ({ commit: 'abc1234', dirty: false }),
-      readTsconfig: () => null,
       stderr: (s) => err.push(s),
       stdout: (s) => out.push(s),
     })
@@ -308,20 +290,19 @@ describe('main', () => {
     expect(err.join('\n')).toContain('src/a.ts(1,1): error TS2322: bad')
     const block = out.join('')
     expect(block.startsWith('<!-- loop:gate -->\n**loop:gate: FAIL**')).toBe(true)
-    expect(block).toContain('- tsc (`npx tsc --noEmit`): FAIL (exit 2) — 1 error')
+    expect(block).toContain('- tsc (`npm run -s typecheck`): FAIL (exit 2) — 1 error')
   })
 
-  it('returns 0 when all pass, and adds the tsconfig note to the tsc line', () => {
+  it('returns 0 when all pass, with no note on the tsc line', () => {
     const out: string[] = []
     const code = main({
       run: (check) => ({ name: check.name, display: check.display, exitCode: 0, output: '' }),
       tree: () => ({ commit: 'abc1234', dirty: false }),
-      readTsconfig: () => JSON.stringify({ files: [] }),
       stderr: () => {},
       stdout: (s) => out.push(s),
     })
     expect(code).toBe(0)
-    expect(out.join('')).toContain('no errors (root tsconfig checks no files — #20)')
+    expect(out.join('')).toContain('- tsc (`npm run -s typecheck`): pass — no errors\n')
   })
 
   it('returns 2 when git cannot give the tree state', () => {
@@ -329,7 +310,6 @@ describe('main', () => {
     const code = main({
       run: () => { throw new Error('should not run') },
       tree: () => { throw new Error('not a git repo') },
-      readTsconfig: () => null,
       stderr: (s) => err.push(s),
       stdout: () => {},
     })
@@ -342,13 +322,13 @@ describe('result object', () => {
   const pass = (name: CheckResult['name'], display: string, output: string): CheckResult => ({ name, display, exitCode: 0, output })
   const passing: CheckResult[] = [
     pass('test', 'npm test', ' Test Files  3 passed (3)\n      Tests  1309 passed | 5 skipped (1314)\n'),
-    { ...pass('tsc', 'npx tsc --noEmit', ''), note: TSC_NO_FILES_NOTE },
+    { ...pass('tsc', 'npm run -s typecheck', ''), note: 'a note' },
     pass('lint', 'npm run lint', ''),
     pass('build', 'npm run build', '✓ built in 5.21s\n'),
   ]
   const failing: CheckResult[] = [
     { name: 'test', display: 'npm test', exitCode: 1, output: 'Tests  3 failed | 1200 passed (1203)\nErrors  1 error\n' },
-    { name: 'tsc', display: 'npx tsc --noEmit', exitCode: 2, output: 'a.ts(1,1): error TS1: x\nb.ts(1,1): error TS2: y\n' },
+    { name: 'tsc', display: 'npm run -s typecheck', exitCode: 2, output: 'a.ts(1,1): error TS1: x\nb.ts(1,1): error TS2: y\n' },
     { name: 'lint', display: 'npm run lint', exitCode: 1, output: '✖ 5 problems (3 errors, 2 warnings)\n' },
     { name: 'build', display: 'npm run build', exitCode: null, output: '', error: 'spawn ETIMEDOUT', signal: 'SIGTERM', timedOut: true },
   ]
@@ -373,8 +353,8 @@ describe('result object', () => {
     expect(result.checks).toEqual([
       { name: 'test', cmd: 'npm test', verdict: 'pass', exitCode: 0, outcome: 'exited',
         summary: { text: 'Tests 1309 passed | 5 skipped (1314)', tests: { passed: 1309, failed: 0, skipped: 5, todo: 0, total: 1314 } } },
-      { name: 'tsc', cmd: 'npx tsc --noEmit', verdict: 'pass', exitCode: 0, outcome: 'exited',
-        summary: { text: 'no errors', errors: 0 }, note: TSC_NO_FILES_NOTE },
+      { name: 'tsc', cmd: 'npm run -s typecheck', verdict: 'pass', exitCode: 0, outcome: 'exited',
+        summary: { text: 'no errors', errors: 0 }, note: 'a note' },
       { name: 'lint', cmd: 'npm run lint', verdict: 'pass', exitCode: 0, outcome: 'exited',
         summary: { text: 'no problems', lint: { problems: 0, errors: 0, warnings: 0 } } },
       { name: 'build', cmd: 'npm run build', verdict: 'pass', exitCode: 0, outcome: 'exited', summary: { text: '✓ built in 5.21s' } },
@@ -401,7 +381,7 @@ describe('result object', () => {
     const out: string[] = []
     main({
       run: (check) => ({ name: check.name, display: check.display, exitCode: 0, output: '' }),
-      tree: () => ({ commit: 'abc1234', dirty: false }), readTsconfig: () => null, stderr: () => {}, stdout: (s) => out.push(s),
+      tree: () => ({ commit: 'abc1234', dirty: false }), stderr: () => {}, stdout: (s) => out.push(s),
     }, ['--pr-body'])
     expect(readGateResult(out.join(''))?.checks).toHaveLength(4)
     expect(readGateResult('<summary>loop:gate JSON</summary>\n\n```json\n{"command":"gate","schemaVersion":1}\n```')).toBeNull()
@@ -420,7 +400,6 @@ describe('main: output modes', () => {
     run: (check: { name: CheckResult['name']; display: string }): CheckResult =>
       ({ name: check.name, display: check.display, exitCode: check.name === 'lint' ? 1 : 0, output: '' }),
     tree: () => ({ commit: 'abc1234', dirty: true }),
-    readTsconfig: () => null,
     stderr: (s: string) => err.push(s),
     stdout: (s: string) => out.push(s),
   })

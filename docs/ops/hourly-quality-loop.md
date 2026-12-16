@@ -13,7 +13,7 @@ The user is actively editing in the main tree; treat it as read-only.
 In the worktree, run the full gate and capture real output for each:
   npm ci --prefer-offline --no-audit   (only if node_modules is missing)
   npm test
-  npx tsc --noEmit
+  npm run typecheck
   npm run lint
   npm run build
 
