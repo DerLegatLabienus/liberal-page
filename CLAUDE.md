@@ -24,7 +24,7 @@ npm run dev              # both servers concurrently (Vite + tsx watch)
 npm run dev:frontend     # Vite only on :5173
 npm run dev:server       # Express only on :3001
 npm run lint             # ESLint 9
-npx tsc --noEmit         # NOTE: checks nothing today — root tsconfig lists no files (LibPage-018); `npm run build` type-checks src/ only
+npm run typecheck        # type-check server/ and scripts/ (src/ is type-checked by `npm run build`)
 npm test                 # Vitest run (no servers needed)
 npm run smoke            # boots the real server against DATABASE_URL, checks a few routes
 npm run smoke:browser    # Playwright golden-path check — needs `npm run dev` already running
@@ -38,34 +38,14 @@ npm run db:reset         # wipe volume and start fresh (ephemeral)
 npm run -s loop:<name>  # loop tooling (gate, guard, branch, next, issue, sql): usage and exit codes are in each script's header (package.json maps the name to its file)
 ```
 
-### Local database
+### Local database and integrations
 
-The server connects to whatever `DATABASE_URL` points at. **Never the Neon `production`
-branch** — that's the live site's real database, with real user emails and live session
-tokens; there is no code-level guard against pointing local dev at it, so this is enforced by
-convention only (see the incident note in
-`docs/superpowers/specs/2026-07-24-local-database-environment-design.md` if you want the full
-story of why this line exists). Two safe local targets, switching is a one-line `.env` edit
-either way. Tests use in-memory pglite and need no database at all.
-
-**Default — Neon `dev` branch.** A schema-only branch (Beta) forked from `production`: zero
-real rows copied, ever, at the storage level. Its schema was then rebuilt from scratch by
-actually running every migration file (`runMigrations()`, same code path as a fresh local
-Postgres) rather than trusting the clone's structure — Drizzle's migrator tracks which
-migrations have run in its own journal table, and a structural clone alone would desync from
-that. Ask in the Neon console for this branch's connection string; put it in `.env`.
-
-**Alternative — local Docker Postgres**, fully offline, zero Neon dependency:
-
-- `npm run db:up`     start local Postgres (Docker)
-- `npm run db:down`   stop it
-- `npm run db:reset`  wipe the volume and start fresh (ephemeral)
-- `npm run db:seed`   load the JSON baseline as test data (preloaded; pass DATABASE_URL or set it in your shell)
-
-Ephemeral run:  `npm run db:reset` -> `npm run dev`  (empty DB, schema applied on boot).
-Preloaded run:  `npm run db:up` -> `npm run dev` -> `npm run db:seed`  (test data, persists until reset).
-
-Setup either way: copy `.env.example` → `.env`, then set `DATABASE_URL` to whichever target.
+**For local dev, never point `DATABASE_URL` at the Neon `production` branch**: it is the live
+site's database, with real user emails and live session tokens, and nothing in code stops it
+(approved prod one-offs are the one exception; see the Infrastructure map). The safe targets
+(Neon `dev` branch, local Docker Postgres) and the `db:*` workflow: `docs/dev-setup.md` §4.
+Which integrations are real, faked or absent under `npm run dev`: `docs/dev-setup.md` §8. Tests
+use in-memory pglite and need no database.
 
 Run a single test file:
 ```bash
@@ -76,42 +56,6 @@ After backend changes, smoke-test the API:
 ```bash
 curl http://localhost:3001/api/health
 ```
-
-### Local full-stack dev — what's real vs. faked
-
-`npm run dev` runs the full frontend+backend+DB stack locally, but the external
-integrations beyond Postgres are **not** stood up locally. Every one of them fails
-closed or no-ops on a missing var rather than crashing the server, so it's safe to
-run without any of this configured — you just won't exercise the real behavior:
-
-- **Real locally:** Postgres — Docker (`db:up`) for `npm run dev`, in-memory pglite
-  (zero setup) for `npm test`. Sign-in — `ALLOW_DEV_LOGIN=true` (unset by default)
-  adds "Dev Sign In (admin)"/"(member)" buttons that run the real session pipeline
-  (allowlist, JWT, refresh tokens) without needing a real Google account; see
-  `server/services/auth-providers/dev.ts` for the three-condition gate that keeps
-  this out of production regardless.
-- **Intentionally faked/no-op, not worth a local stand-in:** Resend email (`sendEmail()`
-  logs + returns `{status:'skipped'}` without `RESEND_API_KEY` — this is deliberate,
-  not a gap); Cloudflare Turnstile (fails open — verification skipped without
-  `TURNSTILE_SECRET_KEY`, sends still counted); Calendly (`/api/meetings/booking-link`
-  returns 409 `not_configured` without `CALENDLY_API_TOKEN`).
-- **No local stand-in today, mocked only in tests:** Anthropic (503 on
-  summarize/beautify without `ANTHROPIC_API_KEY`), the external Knesset
-  OData/scraper APIs (live-hit only when `RUN_LIVE_KNESSET_TESTS` is set; unit tests
-  mock `fetch` otherwise). Both are hosted/opaque APIs with no meaningful local fake,
-  so mocking them in tests is correct and isn't expected to change.
-- **R2 object storage — optional local stand-in via MinIO:** routes return 503
-  without the `R2_*` vars (see `server/services/r2-client.ts` / `share-config.ts`).
-  `docker compose --profile minio up -d minio` runs a local S3-compatible server
-  (R2 itself speaks the S3 API, so `r2-client.ts` needs no code changes — just point
-  the `R2_*` vars at it, see `.env.example`). Verified working end-to-end (put/get
-  round trip through the app's exact `S3Client` construction) — the one catch found
-  by testing it: MinIO only recognizes the AWS SDK's default bucket-as-subdomain
-  addressing when `MINIO_DOMAIN` is set (already configured in `docker-compose.yml`),
-  and the public base URL relies on `*.localhost` resolving to loopback (true on
-  Linux/WSL2/macOS out of the box). Not part of the default `npm run dev`/`npm test`
-  path — the `minio` service only starts when named explicitly (`--profile minio` or
-  `docker compose up -d minio`).
 
 ## Restarting
 
@@ -182,14 +126,17 @@ A PR without both links is not done.
 | Feature | New behaviour | One spec, **no plan file** | Gate + independent review + real-app check |
 | Risky | DB migrations · auth and access control · prod data scripts (seed/backfill/one-off against prod) · deploy and CI config (`.github/`, `render.yaml`, env vars) | Spec **and** plan | As feature, then **stop and confirm with the developer before pushing** |
 
-A change that touches a risky area is risky whatever its size. For the feature tier, skip the
+A change that touches a risky area is risky whatever its size. A change to a **steering file**
+(`CLAUDE.md`, `scripts/loop/PROMPT.md`, `docs/agents/*`) gets the independent review whatever its
+tier: the reviewer reads the whole file, not only the diff, and flags any rule the change
+contradicts or repeats. For the feature tier, skip the
 plan file even when `superpowers:brainstorming` hands off to `superpowers:writing-plans` — plan
 in the session instead.
 
-**Gate (every push):** `npm test`, `npx tsc --noEmit`, `npm run lint`, `npm run build`.
+**Gate (every push):** `npm test`, `npm run typecheck`, `npm run lint`, `npm run build`.
 
-**Independent review (feature and risky):** one general reviewer, run as a fresh agent that sees
-the diff and the spec but not the authoring conversation (`superpowers:requesting-code-review`).
+**Independent review (feature, risky, and steering files):** one general reviewer, run as a fresh agent that sees
+the diff and the spec (if there is one) but not the authoring conversation (`superpowers:requesting-code-review`).
 **Fix every finding before the push** — nothing is deferred to an issue. This is not the four
 named PR reviewers; those belong to the PR lane.
 
@@ -343,14 +290,8 @@ cover the layer those can't: booting the actual server process and a real browse
 
 ## Visual Companion (Brainstorming)
 
-WSL2 is detected as Linux, so the brainstorm server's auto-detection does **not** enable foreground mode. Without `--foreground`, the server dies within seconds.
-
-**Always start with `--foreground` + `run_in_background: true`:**
-
-```bash
-bash /path/to/start-server.sh --project-dir /path/to/project --host 0.0.0.0 --url-host localhost --foreground
-# Bash tool must use run_in_background: true
-```
+On WSL2, start the brainstorm server with `--foreground` and `run_in_background: true`, or it dies
+within seconds: `docs/dev-setup.md` §9 has the command.
 
 ## Documentation Files
 

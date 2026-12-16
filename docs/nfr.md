@@ -39,7 +39,7 @@ missing, listed so a plan does not assume they exist.
 - **SEC-5. A public endpoint never reveals who is a member.** *How:* `docs/architecture.md`
   (Auth & multi-user: the magic-link request always answers `200`).
 - **SEC-6. Dev-only shortcuts cannot run in production**, enforced in code, not by convention.
-  *How:* `server/services/auth-providers/dev.ts`, `CLAUDE.md` (Local full-stack dev).
+  *How:* `server/services/auth-providers/dev.ts`, `docs/dev-setup.md` §8.
 - **SEC-7. A server-side fetch of a URL that a user can influence goes through the URL guard.**
   *How:* `docs/architecture.md` (Limits and safeguards), `server/services/url-guard.ts`.
 - **SEC-8. HTML that users or the AI write is sanitised on the server before it is stored**, and
@@ -145,7 +145,7 @@ missing, listed so a plan does not assume they exist.
 ## 8. Availability
 
 - **AVAIL-1. A missing integration degrades; it does not crash the server.** *How:*
-  `CLAUDE.md` (Local full-stack dev — what's real vs. faked).
+  `docs/dev-setup.md` §8 (what's real and what's faked).
 - **AVAIL-2. A gate that cannot check fails in a direction chosen on purpose**: closed where a
   wrong yes is unsafe, open where a wrong no would silently lose data. *How:*
   `docs/architecture.md` (Limits and safeguards: failure modes).

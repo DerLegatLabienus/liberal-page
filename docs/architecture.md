@@ -407,7 +407,7 @@ at 100 rows per cycle (`EMAIL_STATUS_POLL_CAP`), oldest first.
 **Failure modes** — Calendly errors fail closed (no booking link); the public send counter's
 Turnstile check fails open without `TURNSTILE_SECRET_KEY` (sends still counted, so a
 misconfiguration cannot zero the metric); each integration without its env vars degrades as
-listed in `CLAUDE.md` (Local full-stack dev — what's real vs. faked).
+listed in `docs/dev-setup.md` §8 (what's real and what's faked).
 
 **Signals recorded today** — `/api/health`; the server's console logs on Render; join
 click-throughs (`GET /api/admin/analytics/join`); letter sends per channel and source (admin
